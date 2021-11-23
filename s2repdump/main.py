@@ -126,8 +126,7 @@ def setup_info(s2rep: S2Replay):
 
     info.map_info = MapInfo()
     info.map_info.cache_handles = [*map(
-        # lambda x: '%s.%s' % (b2a_hex(x[16:]).decode(), x[0:4].decode('ascii')),
-        lambda x: '%s' % (b2a_hex(x[16:]).decode()),
+        lambda x: '%s' % (b2a_hex(x[8:]).decode()),
         s2rep.details['m_cacheHandles']
     )]
     info.map_info.author_handle = s2rep.init_data['m_syncLobbyState']['m_gameDescription']['m_mapAuthorName'].decode() or None
@@ -359,7 +358,7 @@ def main(args):
             print()
 
 
-    if args.bank_rebuild:
+    if 'sc2banks' in args.decode:
         if args.json:
             sections['sc2banks'] = []
 
@@ -392,7 +391,7 @@ def main(args):
                         'expected_signature': expected_signature,
                         'computed_signature': computed_signature,
                         'filename': bank_store.filename(s2rep.info.map_info.author_handle, gbmeta.player.handle),
-                        'content': bank_store.tostring(not args.json_compact),
+                        'content': bank_store.tostring(not args.sc2bank_compact),
                     })
                 else:
                     filename = bank_store.write_sc2bank(args.out, True, s2rep.info.map_info.author_handle, gbmeta.player.handle)
@@ -436,6 +435,7 @@ def setup_logger():
 
 def cli():
     ver = ('%s (s2protocol %s)' % (S2REPDUMP_VERSION, versions.latest().__name__[8:]))
+    data_sections = ['all', 'info', 'players', 'chat', 'banks', 'sc2banks']
     parser = argparse.ArgumentParser(
         prog='s2repdump',
         formatter_class=argparse.RawTextHelpFormatter,
@@ -453,12 +453,16 @@ def cli():
     comg.add_argument('--strict', help='do not try to decode replays if there\'s not matching protocol', action='store_true')
 
     comg = parser.add_argument_group('actions')
-    comg.add_argument('-d', '--decode', choices=['info', 'players', 'chat', 'banks'], type=str, action='append', default=[], help='decode and output specified data section')
-    comg.add_argument('-R', '--bank-rebuild', help='rebuild SC2Bank files', action='store_true')
+    comg.add_argument('-d', '--decode', choices=data_sections, type=str, action='append', default=[], help='decode and output specified data section')
+    comg.add_argument('--sc2bank-compact', help='output sc2bank as compact XML', action='store_true')
 
     args = parser.parse_args()
     if args.json_compact:
         args.json = True
+    if len(args.decode) == 0:
+        args.decode = ['info', 'players']
+    if 'all' in args.decode:
+        args.decode = data_sections
     args.verbose = min(args.verbose, 3)
 
     setup_logger()
