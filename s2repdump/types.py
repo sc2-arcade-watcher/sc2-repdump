@@ -92,6 +92,7 @@ class ReplayInfo:
     region: EGameRegion
     timestamp: int
     elapsed_game_loops: int
+    game_length: str
     map_info: MapInfo
 
 
@@ -205,3 +206,18 @@ class GameParticipantsList(list):
 
     def get_player_by_pid(self, pid):
         return next(filter(lambda x: x.pid == pid, self))
+
+
+@resource
+class S2Replay:
+    proto_build: int
+    protocol: __module__
+    features: ProtoFeatures = ProtoFeatures()
+
+    header: dict
+    details: dict
+    init_data: dict
+
+    info: ReplayInfo
+    participants: GameParticipantsList
+    banks: List[GameBankMeta]

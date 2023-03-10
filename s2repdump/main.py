@@ -8,6 +8,7 @@ from binascii import b2a_hex
 from typing import List
 import argparse
 import logging
+import datetime
 from more_itertools import peekable
 from tabulate import tabulate
 from colorlog import ColoredFormatter
@@ -25,90 +26,82 @@ PROTO_VERSION_MAPPINGS = {
 }
 
 
-@resource
-class S2Replay:
-    proto_build: int
-    protocol: __module__
-    features: ProtoFeatures = ProtoFeatures()
+def load_replay(filename, strict=False):
+    s2rep = S2Replay()
 
-    header: dict
-    details: dict
-    init_data: dict
+    def read_archive_contents(name):
+        content = s2rep.archive.read_file(name)
+        if not content:
+            logging.warning('MPQ missing file: "%s"' % name)
+        return content
 
-    info: ReplayInfo
-    participants: GameParticipantsList
-    banks: List[GameBankMeta]
+    def must_read_archive_contents(name):
+        content = read_archive_contents(name)
+        if not content:
+            logging.critical('MPQ missing required file: "%s"' % name)
+            sys.exit(1)
+        return content
 
-    def __init__(self, filename, strict=False):
-        def read_archive_contents(name):
-            content = self.archive.read_file(name)
-            if not content:
-                logging.warning('MPQ missing file: "%s"' % name)
-            return content
+    s2rep.archive = mpyq.MPQArchive(filename)
 
-        def must_read_archive_contents(name):
-            content = read_archive_contents(name)
-            if not content:
-                logging.critical('MPQ missing required file: "%s"' % name)
-                sys.exit(1)
-            return content
+    content = s2rep.archive.header['user_data_header']['content']
+    s2rep.header = versions.latest().decode_replay_header(content)
 
-        self.archive = mpyq.MPQArchive(filename)
+    s2rep.proto_build = s2rep.header['m_version']['m_baseBuild']
+    logging.info('Protocol build %d' % (s2rep.proto_build))
 
-        content = self.archive.header['user_data_header']['content']
-        self.header = versions.latest().decode_replay_header(content)
+    # >= 24764 (after HotS came out)
+    # in WoL observers weren't seperated from players and working slot concept didn't exist
+    s2rep.features.user_id_driven = s2rep.proto_build >= 24764
+    s2rep.features.working_slots = s2rep.proto_build >= 24764
 
-        self.proto_build = self.header['m_version']['m_baseBuild']
-        logging.info('Protocol build %d' % (self.proto_build))
+    # https://liquipedia.net/starcraft2/Patch_2.0.4
+    # tracker section should be present in replays from build 24944
+    s2rep.features.tracker_present = s2rep.proto_build >= 25604
 
-        # >= 24764 (after HotS came out)
-        # in WoL observers weren't seperated from players and working slot concept didn't exist
-        self.features.user_id_driven = self.proto_build >= 24764
-        self.features.working_slots = self.proto_build >= 24764
+    # https://liquipedia.net/starcraft2/Patch_2.0.8
+    # SPlayerSetupEvent should be included in the tracker from build 25604
+    s2rep.features.tracker_player_pid = s2rep.proto_build >= 25604
 
-        # https://liquipedia.net/starcraft2/Patch_2.0.4
-        # tracker section should be present in replays from build 24944
-        self.features.tracker_present = self.proto_build >= 25604
-
-        # https://liquipedia.net/starcraft2/Patch_2.0.8
-        # SPlayerSetupEvent should be included in the tracker from build 25604
-        self.features.tracker_player_pid = self.proto_build >= 25604
+    try:
+        s2rep.protocol = versions.build(s2rep.proto_build)
+    except ImportError as e:
+        logging.warning('Unsupported protocol: (%s)' % (str(e)))
+        if strict:
+            logging.critical('Aborting, because of strict mode.')
+            sys.exit(1)
 
         try:
-            self.protocol = versions.build(self.proto_build)
-        except ImportError as e:
-            logging.warning('Unsupported protocol: (%s)' % (str(e)))
-            if strict:
-                logging.critical('Aborting, because of strict mode.')
-                sys.exit(1)
+            fallbackBuild = PROTO_VERSION_MAPPINGS[s2rep.proto_build]
+        except KeyError:
+            proto_mods = [int(re.sub(r'^protocol([0-9]+)\.py$', '\\1', x)) for x in versions.list_all()]
+            tmp = [abs(i - s2rep.proto_build) for i in proto_mods]
+            idx = tmp.index(min(tmp))
+            # always favorize newer protos in case of up to date replays
+            if s2rep.proto_build > 70000 and len(proto_mods) >= (idx + 2):
+                idx += 1
+            fallbackBuild = proto_mods[idx]
+        s2rep.protocol = versions.build(fallbackBuild)
+        logging.warning('Attempting to use %s instead' % s2rep.protocol.__name__)
 
-            try:
-                fallbackBuild = PROTO_VERSION_MAPPINGS[self.proto_build]
-            except KeyError:
-                proto_mods = [int(re.sub(r'^protocol([0-9]+)\.py$', '\\1', x)) for x in versions.list_all()]
-                tmp = [abs(i - self.proto_build) for i in proto_mods]
-                idx = tmp.index(min(tmp))
-                # always favorize newer protos in case of up to date replays
-                if self.proto_build > 70000 and len(proto_mods) >= (idx + 2):
-                    idx += 1
-                fallbackBuild = proto_mods[idx]
-            self.protocol = versions.build(fallbackBuild)
-            logging.warning('Attempting to use %s instead' % self.protocol.__name__)
+    # read files
+    s2rep.details = s2rep.protocol.decode_replay_details(must_read_archive_contents('replay.details'))
+    s2rep.init_data = s2rep.protocol.decode_replay_initdata(must_read_archive_contents('replay.initData'))
+    s2rep.gameevents = peekable(s2rep.protocol.decode_replay_game_events(must_read_archive_contents('replay.game.events')))
+    content = read_archive_contents('replay.message.events')
+    s2rep.messageevents = peekable(s2rep.protocol.decode_replay_message_events(content) if content else None)
+    content = read_archive_contents('replay.tracker.events')
+    s2rep.features.tracker_present = bool(content)
+    s2rep.trackerevents = peekable(s2rep.protocol.decode_replay_tracker_events(content) if content else None)
 
-        # read files
-        self.details = self.protocol.decode_replay_details(must_read_archive_contents('replay.details'))
-        self.init_data = self.protocol.decode_replay_initdata(must_read_archive_contents('replay.initData'))
-        self.gameevents = peekable(self.protocol.decode_replay_game_events(must_read_archive_contents('replay.game.events')))
-        content = read_archive_contents('replay.message.events')
-        self.messageevents = peekable(self.protocol.decode_replay_message_events(content) if content else None)
-        content = read_archive_contents('replay.tracker.events')
-        self.features.tracker_present = bool(content)
-        self.trackerevents = peekable(self.protocol.decode_replay_tracker_events(content) if content else None)
+    # setup
+    s2rep.info = setup_info(s2rep)
+    s2rep.participants = setup_participants(s2rep)
+    s2rep.banks = setup_banks(s2rep)
 
-        # setup
-        self.info = setup_info(self)
-        self.participants = setup_participants(self)
-        self.banks = setup_banks(self)
+    # TODO:
+
+    return s2rep
 
 
 def setup_info(s2rep: S2Replay):
@@ -123,6 +116,8 @@ def setup_info(s2rep: S2Replay):
     info.region = None
     info.timestamp = int((s2rep.details['m_timeUTC'] / 10000000) - 11644473600)
     info.elapsed_game_loops = s2rep.header['m_elapsedGameLoops']
+    game_seconds = round(s2rep.header['m_elapsedGameLoops'] / 16)
+    info.game_length = str(datetime.timedelta(seconds=game_seconds))
 
     info.map_info = MapInfo()
     info.map_info.cache_handles = [*map(
@@ -256,7 +251,7 @@ def setup_banks(s2rep: S2Replay) -> List[GameBankMeta]:
 
 
 def main(args):
-    s2rep = S2Replay(args.replay_file, strict=args.strict)
+    s2rep = load_replay(args.replay_file, strict=args.strict)
     sections = {}
 
     if 'info' in args.decode:
