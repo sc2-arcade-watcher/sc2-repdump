@@ -1,0 +1,367 @@
+import sys
+import logging
+import re
+import datetime
+from typing import List, Optional, Union
+from more_itertools import peekable
+from argparse import Namespace as ArgNamespace
+from binascii import b2a_hex
+from mpyq import MPQArchive
+from s2protocol import versions, decoders
+from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, PlayerColor, EObserve, GameBankMeta
+
+PROTO_VERSION_MAPPINGS = {
+    # 4.12.X
+    # 80188: 79998,
+}
+
+
+def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S2Replay:
+    s2rep = S2Replay()
+
+    def read_archive_contents(name: Union[str, list, tuple]):
+        items = name if isinstance(name, (list, tuple)) else [name]
+        for currn in items:
+            content = s2rep.archive.read_file(currn)
+            if content:
+                return content
+        if not content:
+            logging.warning('MPQ missing file: "%s"', name)
+        return content
+
+    def must_read_archive_contents(name: Union[str, list, tuple]):
+        content = read_archive_contents(name)
+        if not content:
+            logging.critical('MPQ missing required file: "%s"', name)
+            sys.exit(1)
+        return content
+
+    # listfile didn't exist in very old builds, such as 1.1.3.16939
+    # when it's not present mpyq lib throws:
+    # > NotImplementedError: Encryption is not supported yet
+    s2rep.archive = MPQArchive(filename, listfile=False)
+
+    content = s2rep.archive.header['user_data_header']['content']
+    try:
+        s2rep.header = versions.latest().decode_replay_header(content)
+        s2rep.proto_build = s2rep.header['m_version']['m_baseBuild']
+        logging.info('Protocol build %d' % (s2rep.proto_build))
+    except decoders.CorruptedError as e:
+        logging.error('header: CorruptedError %s', str(e))
+        logging.debug('header: CorruptedError', exc_info=e)
+        raise
+
+    # >= 24764 (after HotS came out)
+    # in WoL observers weren't seperated from players and working slot concept didn't exist
+    s2rep.features.user_id_driven = s2rep.proto_build >= 24764
+    s2rep.features.working_slots = s2rep.proto_build >= 24764
+
+    # https://liquipedia.net/starcraft2/Patch_2.0.4
+    # tracker section should be present in replays from build 24944
+    s2rep.features.tracker_present = s2rep.proto_build >= 25604
+
+    # https://liquipedia.net/starcraft2/Patch_2.0.8
+    # SPlayerSetupEvent should be included in the tracker from build 25604
+    s2rep.features.tracker_player_pid = s2rep.proto_build >= 25604
+
+    try:
+        s2rep.protocol = versions.build(s2rep.proto_build)
+    except ImportError as e:
+        logging.warning('Unsupported protocol: (%s)' % (str(e)))
+        if strict:
+            logging.critical('Aborting, because of strict mode.')
+            sys.exit(1)
+
+        try:
+            fallbackBuild = PROTO_VERSION_MAPPINGS[s2rep.proto_build]
+        except KeyError:
+            proto_mods = [int(re.sub(r'^protocol([0-9]+)\.py$', '\\1', x)) for x in versions.list_all()]
+            tmp = [abs(i - s2rep.proto_build) for i in proto_mods]
+            idx = tmp.index(min(tmp))
+            # always favorize newer protos in case of up to date replays
+            if s2rep.proto_build > 70000 and len(proto_mods) >= (idx + 2):
+                idx += 1
+            fallbackBuild = proto_mods[idx]
+        s2rep.protocol = versions.build(fallbackBuild)
+        logging.warning('Attempting to use %s instead' % s2rep.protocol.__name__)
+
+    # read files
+    s2rep.details = s2rep.protocol.decode_replay_details(must_read_archive_contents(('replay.details', 'replay.details.backup')))
+    try:
+        s2rep.init_data = s2rep.protocol.decode_replay_initdata(must_read_archive_contents(('replay.initData', 'replay.initData.backup')))
+    except decoders.TruncatedError as e:
+        logging.warning('initData: TruncatedError %s', str(e))
+        logging.debug('initData: TruncatedError', exc_info=e)
+        s2rep.init_data = None
+
+    s2rep.gameevents = peekable(s2rep.protocol.decode_replay_game_events(must_read_archive_contents('replay.game.events')))
+    content = read_archive_contents('replay.message.events')
+    s2rep.messageevents = peekable(s2rep.protocol.decode_replay_message_events(content) if content else [])
+
+    content = read_archive_contents('replay.tracker.events')
+    s2rep.features.tracker_present = True if content else False
+    s2rep.trackerevents = peekable(s2rep.protocol.decode_replay_tracker_events(content) if content else [])
+
+    # setup
+    s2rep.info = setup_info(s2rep)
+    if 'lobby' in args.decode and s2rep.init_data:
+        content = read_archive_contents('replay.server.battlelobby')
+        s2rep.lobby = setup_battle_lobby(s2rep, content)
+    if 'players' in args.decode and s2rep.init_data:
+        s2rep.participants = setup_participants(s2rep)
+    if 'banks' in args.decode and s2rep.init_data:
+        s2rep.banks = setup_banks(s2rep)
+
+    # TODO:
+    # import s2repdump.sbr as sbr
+    # sbr.process(s2rep)
+
+    return s2rep
+
+
+def parse_resource_handle(region: EGameRegion, x: bytes):
+    rcode = str(EGameRegion[region]).lower()
+    if region == EGameRegion.CN:
+        baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com.cn:80/' % rcode
+    else:
+        # baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com:80/'
+        baseDepotURL = 'https://%s-s2-depot.classic.blizzard.com/' % rcode
+    return ''.join((
+        baseDepotURL,
+        b2a_hex(x[8:]).decode(),
+        '.',
+        x[0:4].decode(),
+        # b2a_hex(x[0:4]).decode()
+    ))
+
+
+def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
+    lobby = ReplayBattleLobby()
+
+    # Struct Battlenet::Client::S2GameDefines::ClientInfo // size = 24
+    # {
+    #  m_clientId = // User  name =  underlyingType = 1017 underlyingName = Battlenet::S2Game::ClientId
+    #  m_playerScope = // User  name =  underlyingType = 145 underlyingName = Battlenet::Attribute::Scope::Enum
+    #  m_toonHandle = // User  name =  underlyingType = 853 underlyingName = Battlenet::Toon::Handle
+    #  m_toonName = // User  name =  underlyingType = 1018 underlyingName = Battlenet::Toon::FullName
+    #  m_talkerInfo = // User  name =  underlyingType = 1019 underlyingName = Battlenet::Client::ComSat::TalkerInfo
+    #  m_talkerNetworkId = // User  name =  underlyingType = 1020 underlyingName = Battlenet::ComSat::TalkerNetworkId
+    #  m_voiceSessionId = // User  name =  underlyingType = 1021 underlyingName = Battlenet::ComSat::SessionId
+    #  m_profileAddress = // User  name =  underlyingType = 859 underlyingName = Battlenet::Profile::RecordAddress
+    #  m_relevantPermissions = // User  name =  underlyingType = 1022 underlyingName = Battlenet::Permission::HandleList
+    #  m_rating =  Optional  // name =  underlyingType = 1023 underlyingName =
+    #  m_clanTag =  Optional  // name =  underlyingType = 1024 underlyingName =
+    #  m_clanLogo =  Optional  // name =  underlyingType = 1025 underlyingName =
+    #  m_highestLeague =  Optional  // name =  underlyingType = 1026 underlyingName =
+    #  m_clientBuildVersion =  Optional  // name =  underlyingType = 1027 underlyingName =
+    #  m_resourceAccess = // User  name =  underlyingType = 1028 underlyingName = Battlenet::S2Map::ResourceAccessListBits
+    #  m_sharedPlayerInfo = // User  name =  underlyingType = 1029 underlyingName = Battlenet::S2Game::SharedPlayerInfo
+    #  m_accountNickname =  Optional  // name =  underlyingType = 1030 underlyingName =
+    #  m_scaledRating =  Optional  // name =  underlyingType = 1031 underlyingName =
+    #  m_trophyDefinitionId =  Optional  // name =  underlyingType = 1032 underlyingName =
+    #  m_gameLeague =  Optional  // name =  underlyingType = 1033 underlyingName =
+    #  m_terranLeague =  Optional  // name =  underlyingType = 1034 underlyingName =
+    #  m_protossLeague =  Optional  // name =  underlyingType = 1035 underlyingName =
+    #  m_zergLeague =  Optional  // name =  underlyingType = 1036 underlyingName =
+    #  m_randomLeague =  Optional  // name =  underlyingType = 1037 underlyingName =
+    # }
+
+    lobby.battle_players = []
+
+    # look for m_profileAddress (always contains CAFEBABE magic)
+    raw_battle_players = re.finditer(rb'\xCA\xFE\xBA\xBE', content)
+    for tmpdata in raw_battle_players:
+        # find m_accountNickname (battle_tag)
+        lobby.battle_players.append(
+            re.findall(r'\w{1,16}#\d+', content[tmpdata.start():].decode('utf-8', 'ignore'), flags=re.UNICODE)[0]
+        )
+
+    raw_resource_handles = re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00{2}.{2}.{32}', content)
+    header_handles = filter(lambda x: x[0:4].decode() == 's2mh', raw_resource_handles)
+    visual_handles = filter(lambda x: x[0:4].decode() == 's2mv', raw_resource_handles)
+    localization_handles = filter(lambda x: x[0:4].decode() == 's2ml', raw_resource_handles)
+    archive_handles = filter(lambda x: x[0:4].decode() == 's2ma', raw_resource_handles)
+
+    lobby.resource_handles = ReplayBattleHandles()
+    lobby.resource_handles.s2mh = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), header_handles)]
+    lobby.resource_handles.s2mv = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), visual_handles)]
+    lobby.resource_handles.s2ml = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), localization_handles)]
+    lobby.resource_handles.s2ma = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), archive_handles)]
+
+    return lobby
+
+
+def setup_info(s2rep: S2Replay) -> ReplayInfo:
+    info = ReplayInfo()
+    info.title = s2rep.details['m_title'].decode('utf8')
+    info.client_version = '.'.join([
+        str(s2rep.header['m_version']['m_major']),
+        str(s2rep.header['m_version']['m_minor']),
+        str(s2rep.header['m_version']['m_revision']),
+        str(s2rep.header['m_version']['m_build']),
+    ])
+    info.build_id = s2rep.header['m_version']['m_build']
+    info.base_build = s2rep.header['m_version']['m_baseBuild']
+    if 'm_ngdpRootKey' in s2rep.header:
+        info.ngdp_root_key = b2a_hex(s2rep.header['m_ngdpRootKey']['m_data']).decode()
+    else:
+        info.ngdp_root_key = None
+    if 'm_replayCompatibilityHash' in s2rep.header:
+        info.replay_hash = b2a_hex(s2rep.header['m_replayCompatibilityHash']['m_data']).decode()
+    else:
+        info.replay_hash = None
+    info.region = None
+    info.timestamp = int((s2rep.details['m_timeUTC'] / 10000000) - 11644473600)
+    info.elapsed_game_loops = s2rep.header['m_elapsedGameLoops']
+    game_seconds = round(s2rep.header['m_elapsedGameLoops'] / 16)
+    info.game_length = str(datetime.timedelta(seconds=game_seconds))
+#
+    info.map_info = MapInfo()
+    info.map_info.cache_handles = [*map(
+        lambda x: '%s' % (b2a_hex(x[8:]).decode()),
+        s2rep.details['m_cacheHandles']
+    )]
+
+    if s2rep.init_data:
+        # protocol15405 KeyError: 'm_mapAuthorName'
+        map_author_name = None
+        try:
+            map_author_name = s2rep.init_data['m_syncLobbyState']['m_gameDescription']['m_mapAuthorName']
+        except KeyError:
+            pass
+
+        # 2.0.0.24247 missing proto
+        try:
+            info.map_info.author_handle = map_author_name.decode() if map_author_name else None
+        except UnicodeDecodeError:
+            info.map_info.author_handle = None
+
+        if info.map_info.author_handle:
+            info.region = int(info.map_info.author_handle[0])
+
+    return info
+
+
+def setup_participants(s2rep: S2Replay):
+    plist = GameParticipantsList(s2rep.features)
+
+    for key, dp_entry in enumerate(s2rep.details['m_playerList']):
+        if dp_entry['m_control'] in [EPlayerControl.OPEN]: continue
+
+        pinfo = GameParticipant()
+        plist.append(pinfo)
+
+        pinfo.idx = key + 1
+
+        if dp_entry['m_control'] == EPlayerControl.HUMAN:
+            if dp_entry['m_toon']['m_region']:
+                pinfo.handle = '%d-S2-%d-%d' % (dp_entry['m_toon']['m_region'], dp_entry['m_toon']['m_realm'], dp_entry['m_toon']['m_id'])
+            else:
+                pinfo.handle = None
+        pinfo.ctrl = EPlayerControl[dp_entry['m_control']]
+
+        if dp_entry['m_name']:
+            tmp = dp_entry['m_name'].decode('utf8').split('<sp/>')
+            if len(tmp) > 1:
+                pinfo.name = tmp[1]
+                pinfo.clan = tmp[0].replace('&lt;', '<').replace('&gt;', '>')
+            else:
+                pinfo.name = tmp[0]
+
+        mcol = dp_entry['m_color']
+        pinfo.color = PlayerColor(mcol['m_r'], mcol['m_g'], mcol['m_b'], mcol['m_a'])
+
+        if s2rep.features.working_slots:
+            if dp_entry['m_workingSetSlotId'] is None:
+                # entry without a "working" slot in the lobby might indicate:
+                # - game recovered from replay - where particuplar player was either replaced or excluded
+                # - game started without lobby (test document mode etc.)
+                # - a referee or an observer ??
+                # - player that dropped from the game before it has even started ??
+                logging.warning('"%s" has no working slot assigned' % (pinfo.name))
+                pinfo.uid = plist[-2].uid + 1 if len(plist) > 1 else 0
+                continue
+
+            for slot_index, sl_slot in enumerate(s2rep.init_data['m_syncLobbyState']['m_lobbyState']['m_slots']):
+                if dp_entry['m_workingSetSlotId'] != sl_slot['m_workingSetSlotId']: continue
+
+                pinfo.working_slot = slot_index
+                pinfo.uid = sl_slot['m_userId']
+                break
+
+            if len(s2rep.init_data['m_syncLobbyState']['m_lobbyState']['m_slots']) == 0:
+                pinfo.working_slot = key
+                pinfo.uid = plist[-2].uid +1 if len(plist) > 1 else 0
+                continue
+        else:
+            next_slot = plist[-2].working_slot + 1 if len(plist) > 1 else 0
+            sl_slot = s2rep.init_data['m_syncLobbyState']['m_lobbyState']['m_slots'][next_slot]
+            pinfo.working_slot = next_slot
+            pinfo.uid = sl_slot['m_userId']
+
+        if dp_entry['m_observe'] == EObserve.NONE or not s2rep.features.working_slots:
+            # attempt to determine the player_id
+            # in newer protos we'll relay on `SPlayerSetupEvent` event from the tracker that will be fetched later
+            logging.warning('pinfo %s', pinfo.__dict__)
+            # pinfo.pid = pinfo.working_slot + 1
+
+        if dp_entry['m_control'] == EPlayerControl.COMPUTER:
+            assert pinfo.working_slot is not None
+
+        if dp_entry['m_control'] == EPlayerControl.HUMAN:
+            assert pinfo.uid is not None
+
+    if s2rep.features.tracker_player_pid:
+        while True:
+            ev = s2rep.trackerevents.peek()
+            if ev['_event'] != 'NNet.Replay.Tracker.SPlayerSetupEvent': break
+            ev = next(s2rep.trackerevents)
+            if ev['m_slotId'] is None: continue
+            p = plist.get_player(slot_id=ev['m_slotId'])
+            if p is None:
+                logging.warning('Failed to match a slot_id of %d with a pid of %d' % (ev['m_slotId'], ev['m_playerId']))
+                continue
+            p.pid = ev['m_playerId']
+
+    return plist
+
+
+def setup_banks(s2rep: S2Replay) -> List[GameBankMeta]:
+    BANK_EVENTS = [
+        'NNet.Game.SBankFileEvent',
+        'NNet.Game.SBankSectionEvent',
+        'NNet.Game.SBankKeyEvent',
+        'NNet.Game.SBankValueEvent',
+        'NNet.Game.SBankSignatureEvent',
+    ]
+
+    banks = {}
+
+    for x in s2rep.participants:
+        if s2rep.features.user_id_driven:
+            if x.uid is None: continue
+            banks[x.uid] = []
+        else:
+            if x.pid is None: continue
+            banks[x.pid] = []
+
+    for ev in s2rep.gameevents:
+        if ev['_event'] in BANK_EVENTS:
+            puid = s2rep.features.puid_from_ev(ev)
+
+            if ev['_event'] == 'NNet.Game.SBankFileEvent':
+                player = s2rep.participants.get_player(puid)
+                banks[puid].append(GameBankMeta(ev['m_name'].decode('ascii'), player))
+
+            banks[puid][-1].append_event(ev)
+        else:
+            if ev['_gameloop'] > 0:
+                break
+            else:
+                continue
+
+    tmpl = []
+    for x in banks.values():
+        for y in x:
+            tmpl.append(y)
+    return tmpl

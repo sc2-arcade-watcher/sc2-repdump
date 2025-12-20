@@ -1,4 +1,5 @@
-from typing import List
+from typing import Dict, Iterable, List
+# from more_itertools import peekable
 from s2repdump.utils import enum, resource
 
 
@@ -70,13 +71,34 @@ COLOR_CODES = {
 
 @enum
 class EGameRegion:
-    US   = 1
-    EU   = 2
-    KR   = 3
-    # TW = 4
-    CN   = 5
-    SEA  = 6
-    PTR  = 98
+    UNKNOWN       = 0
+    US            = 1
+    EU            = 2
+    KR            = 3
+    # RESERVED_4  = 4
+    CN            = 5
+    SEA           = 6
+    PTR           = 98
+
+
+@enum
+class EGameRealm:
+    UNKNOWN       = 0
+
+    US_US         = 1
+    US_LATAM      = 2
+
+    EU_EAST       = 1
+    EU_WEST       = 2 # Russia only?
+
+    KR_KR         = 1
+    KR_TW         = 2
+
+    CN_CN         = 1
+
+    SEA_SEA       = 1
+
+    PTR           = 1
 
 
 @resource
@@ -89,11 +111,28 @@ class MapInfo:
 class ReplayInfo:
     title: str
     client_version: str
+    build_id: int
+    base_build: int
+    ngdp_root_key: str
+    replay_hash: str
     region: EGameRegion
     timestamp: int
     elapsed_game_loops: int
     game_length: str
     map_info: MapInfo
+
+
+@resource
+class ReplayBattleHandles:
+    s2mh: List[str]
+    s2mv: List[str]
+    s2ml: List[str]
+    s2ma: List[str]
+
+@resource
+class ReplayBattleLobby:
+    battle_players: List[str]
+    resource_handles: ReplayBattleHandles
 
 
 @resource
@@ -213,11 +252,15 @@ class S2Replay:
     proto_build: int
     protocol: __module__
     features: ProtoFeatures = ProtoFeatures()
+    gameevents: Iterable[dict]
+    messageevents: Iterable[dict]
+    trackerevents: Iterable[dict]
 
     header: dict
     details: dict
     init_data: dict
 
     info: ReplayInfo
+    lobby: ReplayBattleLobby
     participants: GameParticipantsList
     banks: List[GameBankMeta]

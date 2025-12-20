@@ -1,0 +1,42 @@
+[project]
+name = "s2repdump"
+version = "2.0.1"
+authors = [
+    {name = "Talv"}
+]
+requires-python = ">=3.10"
+dependencies = [
+    "s2protocol ~= 5.0.14",
+    "tabulate >= 0.8",
+    "colorlog >= 6.6",
+    "more-itertools >= 10.2",
+    "structlog >= 25.2.0",
+]
+
+[project.urls]
+GitHub = "https://github.com/Talv/s2repdump"
+
+[project.scripts]
+s2repdump = "s2repdump.bin.dump:main"
+# s2repdump-serve = "s2repdump.bin.api:main"
+
+[project.optional-dependencies]
+tests = [
+    # "pytest-asyncio>=0.17",
+    "pytest>=6.0",
+]
+
+[build-system]
+requires = ["hatchling >= 1.26"]
+build-backend = "hatchling.build"
+
+# [tool.uv]
+# package = true
+
+[tool.pytest.ini_options]
+# addopts = ["-ra", "--strict-markers", "--strict-config"]
+testpaths = "tests"
+# xfail_strict = true
+# filterwarnings = ["once::Warning"]
+# asyncio_mode = "auto"
+# asyncio_default_fixture_loop_scope = "function"

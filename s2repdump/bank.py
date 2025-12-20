@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import hashlib
 from typing import Optional
 from xml.dom import minidom
-from s2repdump.types import GameBankMeta, EBankDataKind, MapInfo
+from s2repdump.types import GameBankMeta, EBankDataKind
 
 
 data_kind_map = {
