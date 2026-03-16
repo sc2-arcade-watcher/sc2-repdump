@@ -1,14 +1,15 @@
 import sys
-import logging
 import re
 import datetime
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
+from collections import OrderedDict
 from more_itertools import peekable
 from argparse import Namespace as ArgNamespace
 from binascii import b2a_hex
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
-from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, PlayerColor, EObserve, GameBankMeta
+from s2repdump.proc import log
+from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta
 
 PROTO_VERSION_MAPPINGS = {
     # 4.12.X
@@ -19,36 +20,44 @@ PROTO_VERSION_MAPPINGS = {
 def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S2Replay:
     s2rep = S2Replay()
 
-    def read_archive_contents(name: Union[str, list, tuple]):
+    # listfile didn't exist in very old builds, such as 1.1.3.16939
+    # when it's not present mpyq lib throws:
+    # > NotImplementedError: Encryption is not supported yet
+    archive = MPQArchive(filename, listfile=False)
+
+    def read_archive_contents(name: Union[str, list, tuple]) -> Optional[bytes]:
         items = name if isinstance(name, (list, tuple)) else [name]
         for currn in items:
-            content = s2rep.archive.read_file(currn)
+            content = archive.read_file(currn)
             if content:
-                return content
+                break
         if not content:
-            logging.warning('MPQ missing file: "%s"', name)
+            log.warn('MPQ missing file: "%s"', name)
         return content
 
     def must_read_archive_contents(name: Union[str, list, tuple]):
         content = read_archive_contents(name)
         if not content:
-            logging.critical('MPQ missing required file: "%s"', name)
+            log.critical('MPQ missing required file: "%s"', name)
             sys.exit(1)
         return content
 
-    # listfile didn't exist in very old builds, such as 1.1.3.16939
-    # when it's not present mpyq lib throws:
-    # > NotImplementedError: Encryption is not supported yet
-    s2rep.archive = MPQArchive(filename, listfile=False)
+    files_content = read_archive_contents('(listfile)')
+    if not files_content:
+        files_content = b''
 
-    content = s2rep.archive.header['user_data_header']['content']
+    archive.files = tuple(files_content.decode().splitlines())
+
+    log.debug('files %s', (archive.files))
+
+    content = archive.header['user_data_header']['content']
     try:
         s2rep.header = versions.latest().decode_replay_header(content)
         s2rep.proto_build = s2rep.header['m_version']['m_baseBuild']
-        logging.info('Protocol build %d' % (s2rep.proto_build))
+        log.info('Protocol build %d' % (s2rep.proto_build))
     except decoders.CorruptedError as e:
-        logging.error('header: CorruptedError %s', str(e))
-        logging.debug('header: CorruptedError', exc_info=e)
+        log.error('header: CorruptedError %s', str(e))
+        log.debug('header: CorruptedError', exc_info=e)
         raise
 
     # >= 24764 (after HotS came out)
@@ -67,9 +76,9 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
     try:
         s2rep.protocol = versions.build(s2rep.proto_build)
     except ImportError as e:
-        logging.warning('Unsupported protocol: (%s)' % (str(e)))
+        log.warn('Unsupported protocol: (%s)' % (str(e)))
         if strict:
-            logging.critical('Aborting, because of strict mode.')
+            log.critical('Aborting, because of strict mode.')
             sys.exit(1)
 
         try:
@@ -83,27 +92,43 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
                 idx += 1
             fallbackBuild = proto_mods[idx]
         s2rep.protocol = versions.build(fallbackBuild)
-        logging.warning('Attempting to use %s instead' % s2rep.protocol.__name__)
+        log.warn('Attempting to use %s instead' % s2rep.protocol.__name__)
 
     # read files
     s2rep.details = s2rep.protocol.decode_replay_details(must_read_archive_contents(('replay.details', 'replay.details.backup')))
     try:
         s2rep.init_data = s2rep.protocol.decode_replay_initdata(must_read_archive_contents(('replay.initData', 'replay.initData.backup')))
     except decoders.TruncatedError as e:
-        logging.warning('initData: TruncatedError %s', str(e))
-        logging.debug('initData: TruncatedError', exc_info=e)
+        log.warn('initData: TruncatedError %s', str(e))
+        log.debug('initData: TruncatedError', exc_info=e)
         s2rep.init_data = None
 
-    s2rep.gameevents = peekable(s2rep.protocol.decode_replay_game_events(must_read_archive_contents('replay.game.events')))
-    content = read_archive_contents('replay.message.events')
-    s2rep.messageevents = peekable(s2rep.protocol.decode_replay_message_events(content) if content else [])
+    def decode_game_attributes():
+        content = must_read_archive_contents('replay.attributes.events')
+        return s2rep.protocol.decode_replay_attributes_events(content)
 
-    content = read_archive_contents('replay.tracker.events')
-    s2rep.features.tracker_present = True if content else False
-    s2rep.trackerevents = peekable(s2rep.protocol.decode_replay_tracker_events(content) if content else [])
+    def decode_game_events():
+        content = must_read_archive_contents('replay.game.events')
+        return peekable(s2rep.protocol.decode_replay_game_events(content))
+
+    def decode_message_events():
+        content = read_archive_contents('replay.message.events')
+        return peekable(s2rep.protocol.decode_replay_message_events(content) if content else [])
+
+    def decode_tracker_events():
+        content = read_archive_contents('replay.tracker.events')
+        return peekable(s2rep.protocol.decode_replay_tracker_events(content) if content else [])
+
+    s2rep.decode_game_attributes = decode_game_attributes
+    s2rep.decode_game_events = decode_game_events
+    s2rep.decode_message_events = decode_message_events
+    s2rep.decode_tracker_events = decode_tracker_events
+
+    s2rep.features.tracker_present = 'replay.tracker.events' in archive.files
 
     # setup
-    s2rep.info = setup_info(s2rep)
+    if 'info' in args.decode:
+        s2rep.info = setup_info(s2rep)
     if 'lobby' in args.decode and s2rep.init_data:
         content = read_archive_contents('replay.server.battlelobby')
         s2rep.lobby = setup_battle_lobby(s2rep, content)
@@ -122,9 +147,10 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
 def parse_resource_handle(region: EGameRegion, x: bytes):
     rcode = str(EGameRegion[region]).lower()
     if region == EGameRegion.CN:
-        baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com.cn:80/' % rcode
+        # baseDepotURL = 'http://%s-s2-depot.necdn.leihuo.netease.com:80/' % rcode
+        baseDepotURL = 'https://%s-s2-depot.necdn.leihuo.netease.com/' % rcode
     else:
-        # baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com:80/'
+        # baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com:80/' % rcode
         baseDepotURL = 'https://%s-s2-depot.classic.blizzard.com/' % rcode
     return ''.join((
         baseDepotURL,
@@ -136,6 +162,13 @@ def parse_resource_handle(region: EGameRegion, x: bytes):
 
 
 def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
+    region = None
+    try:
+        tmp = s2rep.init_data['m_syncLobbyState']['m_gameDescription']['m_mapAuthorName']
+        region = int(tmp.decode()[0])
+    except (KeyError, UnicodeDecodeError):
+        pass
+
     lobby = ReplayBattleLobby()
 
     # Struct Battlenet::Client::S2GameDefines::ClientInfo // size = 24
@@ -176,17 +209,18 @@ def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
             re.findall(r'\w{1,16}#\d+', content[tmpdata.start():].decode('utf-8', 'ignore'), flags=re.UNICODE)[0]
         )
 
-    raw_resource_handles = re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00{2}.{2}.{32}', content)
+    raw_resource_handles = list(dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content, flags=re.ASCII)))
+    print(raw_resource_handles, file=sys.stderr)
     header_handles = filter(lambda x: x[0:4].decode() == 's2mh', raw_resource_handles)
     visual_handles = filter(lambda x: x[0:4].decode() == 's2mv', raw_resource_handles)
     localization_handles = filter(lambda x: x[0:4].decode() == 's2ml', raw_resource_handles)
     archive_handles = filter(lambda x: x[0:4].decode() == 's2ma', raw_resource_handles)
 
     lobby.resource_handles = ReplayBattleHandles()
-    lobby.resource_handles.s2mh = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), header_handles)]
-    lobby.resource_handles.s2mv = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), visual_handles)]
-    lobby.resource_handles.s2ml = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), localization_handles)]
-    lobby.resource_handles.s2ma = [*map(lambda x: parse_resource_handle(s2rep.info.region, x), archive_handles)]
+    lobby.resource_handles.s2mh = [*map(lambda x: parse_resource_handle(region, x), header_handles)]
+    lobby.resource_handles.s2mv = [*map(lambda x: parse_resource_handle(region, x), visual_handles)]
+    lobby.resource_handles.s2ml = [*map(lambda x: parse_resource_handle(region, x), localization_handles)]
+    lobby.resource_handles.s2ma = [*map(lambda x: parse_resource_handle(region, x), archive_handles)]
 
     return lobby
 
@@ -200,7 +234,8 @@ def setup_info(s2rep: S2Replay) -> ReplayInfo:
         str(s2rep.header['m_version']['m_revision']),
         str(s2rep.header['m_version']['m_build']),
     ])
-    info.build_id = s2rep.header['m_version']['m_build']
+    info.client_flags = s2rep.header['m_version']['m_flags']
+    info.data_build = s2rep.header['m_dataBuildNum']
     info.base_build = s2rep.header['m_version']['m_baseBuild']
     if 'm_ngdpRootKey' in s2rep.header:
         info.ngdp_root_key = b2a_hex(s2rep.header['m_ngdpRootKey']['m_data']).decode()
@@ -215,7 +250,7 @@ def setup_info(s2rep: S2Replay) -> ReplayInfo:
     info.elapsed_game_loops = s2rep.header['m_elapsedGameLoops']
     game_seconds = round(s2rep.header['m_elapsedGameLoops'] / 16)
     info.game_length = str(datetime.timedelta(seconds=game_seconds))
-#
+
     info.map_info = MapInfo()
     info.map_info.cache_handles = [*map(
         lambda x: '%s' % (b2a_hex(x[8:]).decode()),
@@ -269,7 +304,7 @@ def setup_participants(s2rep: S2Replay):
                 pinfo.name = tmp[0]
 
         mcol = dp_entry['m_color']
-        pinfo.color = PlayerColor(mcol['m_r'], mcol['m_g'], mcol['m_b'], mcol['m_a'])
+        pinfo.color = ''.join(map(lambda x: f'{x:02X}', (mcol['m_r'], mcol['m_g'], mcol['m_b'], mcol['m_a'])))
 
         if s2rep.features.working_slots:
             if dp_entry['m_workingSetSlotId'] is None:
@@ -278,7 +313,7 @@ def setup_participants(s2rep: S2Replay):
                 # - game started without lobby (test document mode etc.)
                 # - a referee or an observer ??
                 # - player that dropped from the game before it has even started ??
-                logging.warning('"%s" has no working slot assigned' % (pinfo.name))
+                log.warn('"%s" has no working slot assigned' % (pinfo.name))
                 pinfo.uid = plist[-2].uid + 1 if len(plist) > 1 else 0
                 continue
 
@@ -302,7 +337,7 @@ def setup_participants(s2rep: S2Replay):
         if dp_entry['m_observe'] == EObserve.NONE or not s2rep.features.working_slots:
             # attempt to determine the player_id
             # in newer protos we'll relay on `SPlayerSetupEvent` event from the tracker that will be fetched later
-            logging.warning('pinfo %s', pinfo.__dict__)
+            log.warn('pinfo %s', pinfo.__dict__)
             # pinfo.pid = pinfo.working_slot + 1
 
         if dp_entry['m_control'] == EPlayerControl.COMPUTER:
@@ -312,14 +347,15 @@ def setup_participants(s2rep: S2Replay):
             assert pinfo.uid is not None
 
     if s2rep.features.tracker_player_pid:
+        trackerevents = s2rep.decode_tracker_events()
         while True:
-            ev = s2rep.trackerevents.peek()
+            ev = trackerevents.peek()
             if ev['_event'] != 'NNet.Replay.Tracker.SPlayerSetupEvent': break
-            ev = next(s2rep.trackerevents)
+            ev = next(trackerevents)
             if ev['m_slotId'] is None: continue
             p = plist.get_player(slot_id=ev['m_slotId'])
             if p is None:
-                logging.warning('Failed to match a slot_id of %d with a pid of %d' % (ev['m_slotId'], ev['m_playerId']))
+                log.warn('Failed to match a slot_id of %d with a pid of %d' % (ev['m_slotId'], ev['m_playerId']))
                 continue
             p.pid = ev['m_playerId']
 
@@ -327,13 +363,13 @@ def setup_participants(s2rep: S2Replay):
 
 
 def setup_banks(s2rep: S2Replay) -> List[GameBankMeta]:
-    BANK_EVENTS = [
+    BANK_EVENTS = (
         'NNet.Game.SBankFileEvent',
         'NNet.Game.SBankSectionEvent',
         'NNet.Game.SBankKeyEvent',
         'NNet.Game.SBankValueEvent',
         'NNet.Game.SBankSignatureEvent',
-    ]
+    )
 
     banks = {}
 
@@ -345,7 +381,8 @@ def setup_banks(s2rep: S2Replay) -> List[GameBankMeta]:
             if x.pid is None: continue
             banks[x.pid] = []
 
-    for ev in s2rep.gameevents:
+    gameevents = s2rep.decode_game_events()
+    for ev in gameevents:
         if ev['_event'] in BANK_EVENTS:
             puid = s2rep.features.puid_from_ev(ev)
 

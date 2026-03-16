@@ -13,9 +13,6 @@ dependencies = [
     "structlog >= 25.2.0",
 ]
 
-[project.urls]
-GitHub = "https://github.com/Talv/s2repdump"
-
 [project.scripts]
 s2repdump = "s2repdump.bin.dump:main"
 # s2repdump-serve = "s2repdump.bin.api:main"

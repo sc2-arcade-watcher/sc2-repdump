@@ -1,5 +1,5 @@
-from typing import Dict, Iterable, List
-# from more_itertools import peekable
+from typing import Callable, Dict, Iterable, List
+from more_itertools import peekable
 from s2repdump.utils import enum, resource
 
 
@@ -111,7 +111,7 @@ class MapInfo:
 class ReplayInfo:
     title: str
     client_version: str
-    build_id: int
+    data_build: int
     base_build: int
     ngdp_root_key: str
     replay_hash: str
@@ -136,24 +136,6 @@ class ReplayBattleLobby:
 
 
 @resource
-class PlayerColor:
-    def __init__(self, *components):
-        self.r = components[0]
-        self.g = components[1]
-        self.b = components[2]
-        self.a = components[3]
-
-    def hex(self):
-        return f'{self.r:02X}{self.g:02X}{self.b:02X}'
-
-    def __str__(self):
-        return COLOR_CODES.get(self.hex(), f'#{self.hex()}')
-
-    def toJSON(self):
-        return self.hex()
-
-
-@resource
 class GameParticipant:
     idx: int = None
     pid: int = None
@@ -163,7 +145,7 @@ class GameParticipant:
     ctrl: int = None
     handle: str = None
     working_slot: int = None
-    color: PlayerColor = None
+    color: str = None
 
 
 @resource
@@ -252,9 +234,6 @@ class S2Replay:
     proto_build: int
     protocol: __module__
     features: ProtoFeatures = ProtoFeatures()
-    gameevents: Iterable[dict]
-    messageevents: Iterable[dict]
-    trackerevents: Iterable[dict]
 
     header: dict
     details: dict
@@ -264,3 +243,8 @@ class S2Replay:
     lobby: ReplayBattleLobby
     participants: GameParticipantsList
     banks: List[GameBankMeta]
+
+    decode_game_attributes: Callable[[], peekable]
+    decode_game_events: Callable[[], peekable]
+    decode_message_events: Callable[[], peekable]
+    decode_tracker_events: Callable[[], peekable]
