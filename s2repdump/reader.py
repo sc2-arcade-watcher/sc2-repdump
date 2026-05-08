@@ -5,11 +5,11 @@ from typing import List, Optional, Tuple, Union
 from collections import OrderedDict
 from more_itertools import peekable
 from argparse import Namespace as ArgNamespace
-from binascii import b2a_hex
+from binascii import b2a_hex, hexlify
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
 from s2repdump.proc import log
-from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta
+from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta
 
 PROTO_VERSION_MAPPINGS = {
     # 4.12.X
@@ -126,14 +126,36 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
 
     s2rep.features.tracker_present = 'replay.tracker.events' in archive.files
 
+    battle_lobby_data = read_archive_contents('replay.server.battlelobby')
+
     # setup
     if 'info' in args.decode:
         s2rep.info = setup_info(s2rep)
-    if 'lobby' in args.decode and s2rep.init_data:
-        content = read_archive_contents('replay.server.battlelobby')
-        s2rep.lobby = setup_battle_lobby(s2rep, content)
+
+    if 'lobby' in args.decode:
+        setup_battle_lobby(s2rep, battle_lobby_data)
+
     if 'players' in args.decode and s2rep.init_data:
         s2rep.participants = setup_participants(s2rep)
+
+        # human_participants = list(filter(lambda x: x.ctrl == EPlayerControl[EPlayerControl.HUMAN], s2rep.participants))
+        battle_players = setup_battle_players(s2rep, battle_lobby_data)
+        log.debug('battle_players', battle_players=list(enumerate(map(lambda x: x.__dict__, battle_players))))
+        i = 0
+        for i, bp in enumerate(battle_players):
+            # p = human_participants[i] # type: GameParticipant
+            p: GameParticipant = None
+            try:
+                p = s2rep.participants.get_player_by_uid(i) # type: GameParticipant
+            except StopIteration:
+                log.warn('Failed to match battle player %s with a participant uid of %d' % (bp.__dict__, i))
+                continue
+            if p:
+                player_name = bp.toon_name.split('#')[0]
+                assert p.name == player_name, 'Player name "%s" doesn\'t match with the one from battle lobby "%s"' % (p.name, bp.toon_name)
+                p.battle_tag = bp.battle_tag
+                p.toon_name = bp.toon_name
+
     if 'banks' in args.decode and s2rep.init_data:
         s2rep.banks = setup_banks(s2rep)
 
@@ -142,6 +164,16 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
     # sbr.process(s2rep)
 
     return s2rep
+
+
+def read_region(s2rep: S2Replay):
+    region: Optional[int] = None
+    try:
+        tmp = s2rep.init_data['m_syncLobbyState']['m_gameDescription']['m_mapAuthorName']
+        region = int(tmp.decode()[0])
+    except (KeyError, UnicodeDecodeError):
+        pass
+    return region
 
 
 def parse_resource_handle(region: EGameRegion, x: bytes):
@@ -161,16 +193,7 @@ def parse_resource_handle(region: EGameRegion, x: bytes):
     ))
 
 
-def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
-    region = None
-    try:
-        tmp = s2rep.init_data['m_syncLobbyState']['m_gameDescription']['m_mapAuthorName']
-        region = int(tmp.decode()[0])
-    except (KeyError, UnicodeDecodeError):
-        pass
-
-    lobby = ReplayBattleLobby()
-
+def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
     # Struct Battlenet::Client::S2GameDefines::ClientInfo // size = 24
     # {
     #  m_clientId = // User  name =  underlyingType = 1017 underlyingName = Battlenet::S2Game::ClientId
@@ -199,18 +222,54 @@ def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
     #  m_randomLeague =  Optional  // name =  underlyingType = 1037 underlyingName =
     # }
 
-    lobby.battle_players = []
+    battle_players: List[ReplayBattlePlayer] = []
 
     # look for m_profileAddress (always contains CAFEBABE magic)
     raw_battle_players = re.finditer(rb'\xCA\xFE\xBA\xBE', content)
     for tmpdata in raw_battle_players:
+        p = ReplayBattlePlayer()
+        battle_players.append(p)
+
+        # offset = tmpdata.start() - (tmpdata.start() % 16)
+        offset = tmpdata.start()
+        data = content[offset-64:offset+180]
+
+        log.debug('payload', offset=offset, len=len(data))
+        # sys.stdout.buffer.write(b''.join([b'\xff' for x in range(64)]))
+        # sys.stdout.buffer.write(data)
+        # print(hexlify(data, sep=" ", bytes_per_sep=8).decode('utf-8', 'ignore'))
+
+        matches = []
+        for x in re.finditer(rb'(?:[\x00-\x2F])(?P<name>[\x24-\xf0]+#[\d]+)(?:[\x00-\x20])', data, flags=re.IGNORECASE):
+            log.debug(x['name'].decode('utf-8'))
+            matches.append(x)
+        if len(matches) > 3:
+            matches = matches[:3 - len(matches)]
+        log.debug('matches', matches=matches)
+        log.debug('end', start=matches[0].start(), end=matches[2].end())
+
+        assert len(matches) == 3
+        assert matches[0]['name'] == matches[1]['name']
+
+        p.toon_name = matches[1]['name'].decode('utf-8')
+        p.battle_tag = matches[2]['name'].decode('utf-8')
+
+        # get handle
+        handle_data = data[matches[0].end()-1:matches[0].end()+51+5]
+        log.debug('handle data', hd=hexlify(handle_data, sep=" ", bytes_per_sep=1).decode('utf-8'))
+        # sys.stdout.buffer.write(handle_data)
+
         # find m_accountNickname (battle_tag)
-        lobby.battle_players.append(
-            re.findall(r'\w{1,16}#\d+', content[tmpdata.start():].decode('utf-8', 'ignore'), flags=re.UNICODE)[0]
-        )
+        # p.battle_tag = re.findall(r'\w{1,16}#\d+', content[offset:].decode('utf-8', 'ignore'), flags=re.UNICODE)[0]
+
+    return battle_players
+
+
+def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
+    region = read_region(s2rep)
+    lobby = ReplayBattleLobby()
 
     raw_resource_handles = list(dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content, flags=re.ASCII)))
-    print(raw_resource_handles, file=sys.stderr)
     header_handles = filter(lambda x: x[0:4].decode() == 's2mh', raw_resource_handles)
     visual_handles = filter(lambda x: x[0:4].decode() == 's2mv', raw_resource_handles)
     localization_handles = filter(lambda x: x[0:4].decode() == 's2ml', raw_resource_handles)
@@ -221,6 +280,8 @@ def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
     lobby.resource_handles.s2mv = [*map(lambda x: parse_resource_handle(region, x), visual_handles)]
     lobby.resource_handles.s2ml = [*map(lambda x: parse_resource_handle(region, x), localization_handles)]
     lobby.resource_handles.s2ma = [*map(lambda x: parse_resource_handle(region, x), archive_handles)]
+
+    s2rep.lobby = lobby
 
     return lobby
 
@@ -337,7 +398,7 @@ def setup_participants(s2rep: S2Replay):
         if dp_entry['m_observe'] == EObserve.NONE or not s2rep.features.working_slots:
             # attempt to determine the player_id
             # in newer protos we'll relay on `SPlayerSetupEvent` event from the tracker that will be fetched later
-            log.warn('pinfo %s', pinfo.__dict__)
+            log.info('pinfo %s', pinfo.__dict__)
             # pinfo.pid = pinfo.working_slot + 1
 
         if dp_entry['m_control'] == EPlayerControl.COMPUTER:
@@ -358,6 +419,8 @@ def setup_participants(s2rep: S2Replay):
                 log.warn('Failed to match a slot_id of %d with a pid of %d' % (ev['m_slotId'], ev['m_playerId']))
                 continue
             p.pid = ev['m_playerId']
+
+    observers = list(enumerate(filter(lambda x: x['m_observe'] != EObserve.NONE, s2rep.init_data['m_syncLobbyState']['m_lobbyState']['m_slots'])))
 
     return plist
 

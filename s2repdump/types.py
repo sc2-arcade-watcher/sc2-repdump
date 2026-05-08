@@ -129,9 +129,15 @@ class ReplayBattleHandles:
     s2ml: List[str]
     s2ma: List[str]
 
+
+@resource
+class ReplayBattlePlayer:
+    toon_name: str
+    battle_tag: str
+
 @resource
 class ReplayBattleLobby:
-    battle_players: List[str]
+    players: List[ReplayBattlePlayer]
     resource_handles: ReplayBattleHandles
 
 
@@ -142,10 +148,12 @@ class GameParticipant:
     uid: int = None
     name: str = None
     clan: str = None
-    ctrl: int = None
+    ctrl: str = None
     handle: str = None
     working_slot: int = None
     color: str = None
+    battle_tag: str = None
+    toon_name: str = None
 
 
 @resource
