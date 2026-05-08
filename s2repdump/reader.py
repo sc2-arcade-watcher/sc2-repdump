@@ -1,3 +1,4 @@
+import os
 import sys
 import re
 import datetime
@@ -227,22 +228,23 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
     # look for m_profileAddress (always contains CAFEBABE magic)
     raw_battle_players = re.finditer(rb'\xCA\xFE\xBA\xBE', content)
     for tmpdata in raw_battle_players:
-        p = ReplayBattlePlayer()
-        battle_players.append(p)
-
         # offset = tmpdata.start() - (tmpdata.start() % 16)
         offset = tmpdata.start()
         data = content[offset-64:offset+180]
 
-        log.debug('payload', offset=offset, len=len(data))
-        # sys.stdout.buffer.write(b''.join([b'\xff' for x in range(64)]))
-        # sys.stdout.buffer.write(data)
-        # print(hexlify(data, sep=" ", bytes_per_sep=8).decode('utf-8', 'ignore'))
+        if os.environ.get('S2REP_DEBUG') == '1':
+            log.debug('payload', offset=offset, len=len(data), data=hexlify(data, sep=" ", bytes_per_sep=1).decode('utf-8', 'ignore'))
+            sys.stdout.buffer.write(b''.join([b'\xff' for x in range(64)]))
+            sys.stdout.buffer.write(data)
+            # print(hexlify(data, sep=" ", bytes_per_sep=8).decode('utf-8', 'ignore'))
 
         matches = []
         for x in re.finditer(rb'(?:[\x00-\x2F])(?P<name>[\x24-\xf0]+#[\d]+)(?:[\x00-\x20])', data, flags=re.IGNORECASE):
             log.debug(x['name'].decode('utf-8'))
             matches.append(x)
+        if len(matches) == 0:
+            log.debug('No matches found')
+            continue
         if len(matches) > 3:
             matches = matches[:3 - len(matches)]
         log.debug('matches', matches=matches)
@@ -251,6 +253,8 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
         assert len(matches) == 3
         assert matches[0]['name'] == matches[1]['name']
 
+        p = ReplayBattlePlayer()
+        battle_players.append(p)
         p.toon_name = matches[1]['name'].decode('utf-8')
         p.battle_tag = matches[2]['name'].decode('utf-8')
 
