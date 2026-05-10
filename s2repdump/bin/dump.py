@@ -29,6 +29,7 @@ class EDataSection(str, Enum):
     CHAT = 'chat'
     BANKS = 'banks'
     SC2BANKS = 'sc2banks'
+    ATTRIBUTES = 'attributes'
 
 
 RAW_SECTIONS = frozenset({
@@ -49,6 +50,7 @@ STRUCTURED_SECTIONS = frozenset({
     EDataSection.CHAT,
     EDataSection.BANKS,
     EDataSection.SC2BANKS,
+    EDataSection.ATTRIBUTES,
 })
 
 ALL_SECTIONS = RAW_SECTIONS | STRUCTURED_SECTIONS
@@ -119,6 +121,9 @@ def dump(args):
 
     if EDataSection.SC2BANKS in args.decode:
         sections['sc2banks'] = rebuild_sc2banks(s2rep, args.sc2bank_compact)
+
+    if EDataSection.ATTRIBUTES in args.decode:
+        sections['attributes'] = result.attributes
 
     if len(sections) == 0:
         log.info('No sections to dump')

@@ -224,13 +224,26 @@ class SC2BankResult:
     content: str
 
 
+@dataclass
+class ReplayAttributes:
+    # expected to be 0 in all known replays
+    source: int = 0
+    # unique identifier of the published map/mod document on Battle.net;
+    # partition-unique (same map from different regions gets different IDs);
+    # 999 is reserved for Blizzard's core namespace
+    map_namespace: int = 0
+    game: Dict[str, str] = field(default_factory=dict)
+    players: Dict[int, Dict[str, str]] = field(default_factory=dict)
+
+
 class ReplayDump:
     """Lazy-loading replay dump. Fields are resolved on first access and cached."""
 
-    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks):
+    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks, extract_attributes):
         self._s2rep = s2rep
         self._extract_chat = extract_chat
         self._rebuild_sc2banks = rebuild_sc2banks
+        self._extract_attributes = extract_attributes
 
     @property
     def info(self) -> ReplayInfo:
@@ -257,6 +270,10 @@ class ReplayDump:
         if not self._s2rep.banks:
             return []
         return self._rebuild_sc2banks(self._s2rep, False)
+
+    @cached_property
+    def attributes(self) -> 'ReplayAttributes':
+        return self._extract_attributes(self._s2rep)
 
 
 @dataclass

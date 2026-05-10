@@ -1,8 +1,10 @@
-from typing import List
+from typing import Dict, List
 from s2repdump.proc import log
 from s2repdump.reader import load_replay, find_player_by_uid, find_player_by_pid
-from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, EMessageRecipient, ReplayDump
+from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, ReplayAttributes, EMessageRecipient, ReplayDump
 from s2repdump.bank import GameBankStorage
+
+GAME_SCOPE = 16
 
 
 def extract_chat(s2rep: S2Replay) -> List[ChatMessage]:
@@ -63,7 +65,35 @@ def rebuild_sc2banks(s2rep: S2Replay, compact: bool) -> List[SC2BankResult]:
     return results
 
 
+def extract_attributes(s2rep: S2Replay) -> ReplayAttributes:
+    raw = s2rep.decode_game_attributes()
+    game: Dict[str, str] = {}
+    players: Dict[int, Dict[str, str]] = {}
+
+    for scope_id, scope in raw['scopes'].items():
+        flat: Dict[str, str] = {}
+        for attrid, entries in scope.items():
+            entry = entries[0]
+            ns = entry['namespace']
+            val = entry['value']
+            if isinstance(val, bytes):
+                val = val.decode('utf-8', 'replace')
+            flat[f'{ns}/{attrid}'] = val.strip()
+
+        if scope_id == GAME_SCOPE:
+            game = flat
+        else:
+            players[scope_id] = flat
+
+    return ReplayAttributes(
+        source=raw['source'],
+        map_namespace=raw['mapNamespace'],
+        game=game,
+        players=players,
+    )
+
+
 def parse_replay(filename: str, strict: bool = False) -> ReplayDump:
     """Parse a replay file. Fields are lazy-loaded on first access."""
     s2rep = load_replay(filename, strict=strict)
-    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks)
+    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks, extract_attributes)

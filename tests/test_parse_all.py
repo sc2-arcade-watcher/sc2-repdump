@@ -21,5 +21,11 @@ def test_parse_all_structured_sections(replay_file):
     assert result.lobby is not None
     assert result.lobby.resource_handles is not None
 
+    # attributes
+    assert result.attributes is not None
+    assert result.attributes.map_namespace > 0
+    assert len(result.attributes.game) > 0
+    assert len(result.attributes.players) >= 2
+
     # banks
     assert result.banks is not None
