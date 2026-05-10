@@ -1,7 +1,8 @@
-from typing import Dict, List
+import hashlib
+from typing import Dict, List, Optional
 from s2repdump.proc import log
 from s2repdump.reader import load_replay, find_player_by_uid, find_player_by_pid
-from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, ReplayAttributes, EMessageRecipient, ReplayDump
+from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, ReplayAttributes, ReplayFingerprint, EMessageRecipient, ReplayDump
 from s2repdump.bank import GameBankStorage
 from s2repdump.sbr import extract_match_data
 
@@ -94,7 +95,42 @@ def extract_attributes(s2rep: S2Replay) -> ReplayAttributes:
     )
 
 
+def extract_fingerprint(dump: 'ReplayDump') -> Optional[ReplayFingerprint]:
+    # NOTE: resumed replays (takeover feature) may produce a different fingerprint
+    # if the player list changes between the original and resumed game
+    s2rep = dump._s2rep
+
+    map_namespace = dump.attributes.map_namespace
+    if not map_namespace:
+        return None
+
+    handles = sorted(p.handle for p in dump.players if p.handle is not None)
+    if not handles:
+        return None
+
+    sync_time = None
+    for ev in s2rep.decode_game_events():
+        if ev['_event'] == 'NNet.Game.SSetSyncPlayingTimeEvent':
+            sync_time = ev['m_syncTime']
+            break
+        if ev['_gameloop'] > 0:
+            break
+
+    if sync_time is None:
+        return None
+
+    payload = f"map_namespace={map_namespace}\nhandles={','.join(handles)}\nsync_time={sync_time}\n"
+    digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+    return ReplayFingerprint(
+        hash=digest,
+        map_namespace=map_namespace,
+        player_handles=handles,
+        sync_time=sync_time,
+    )
+
+
 def parse_replay(filename: str, strict: bool = False) -> ReplayDump:
     """Parse a replay file. Fields are lazy-loaded on first access."""
     s2rep = load_replay(filename, strict=strict)
-    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data)
+    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data, extract_fingerprint)

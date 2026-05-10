@@ -31,6 +31,7 @@ class EDataSection(str, Enum):
     SC2BANKS = 'sc2banks'
     ATTRIBUTES = 'attributes'
     MATCH = 'match'
+    FINGERPRINT = 'fingerprint'
 
 
 RAW_SECTIONS = frozenset({
@@ -53,6 +54,7 @@ STRUCTURED_SECTIONS = frozenset({
     EDataSection.SC2BANKS,
     EDataSection.ATTRIBUTES,
     EDataSection.MATCH,
+    EDataSection.FINGERPRINT,
 })
 
 ALL_SECTIONS = RAW_SECTIONS | STRUCTURED_SECTIONS
@@ -129,6 +131,9 @@ def dump(args):
 
     if EDataSection.MATCH in args.decode:
         sections['match_data'] = result.match_data
+
+    if EDataSection.FINGERPRINT in args.decode:
+        sections['fingerprint'] = result.fingerprint
 
     if len(sections) == 0:
         log.info('No sections to dump')

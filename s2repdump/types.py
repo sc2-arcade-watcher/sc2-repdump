@@ -235,6 +235,14 @@ class SC2BankResult:
 
 
 @dataclass
+class ReplayFingerprint:
+    hash: str
+    map_namespace: int
+    player_handles: List[str]
+    sync_time: int
+
+
+@dataclass
 class ReplayAttributes:
     # expected to be 0 in all known replays
     source: int = 0
@@ -317,12 +325,13 @@ class SBGameMatchData:
 class ReplayDump:
     """Lazy-loading replay dump. Fields are resolved on first access and cached."""
 
-    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data):
+    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data, extract_fingerprint):
         self._s2rep = s2rep
         self._extract_chat = extract_chat
         self._rebuild_sc2banks = rebuild_sc2banks
         self._extract_attributes = extract_attributes
         self._extract_match_data = extract_match_data
+        self._extract_fingerprint = extract_fingerprint
 
     @property
     def info(self) -> ReplayInfo:
@@ -357,6 +366,10 @@ class ReplayDump:
     @cached_property
     def match_data(self) -> Optional['SBGameMatchData']:
         return self._extract_match_data(self)
+
+    @cached_property
+    def fingerprint(self) -> Optional['ReplayFingerprint']:
+        return self._extract_fingerprint(self)
 
 
 @dataclass

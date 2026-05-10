@@ -29,3 +29,11 @@ def test_parse_all_structured_sections(replay_file):
 
     # banks
     assert result.banks is not None
+
+    # fingerprint
+    fp = result.fingerprint
+    if fp is not None:
+        assert len(fp.hash) == 64
+        assert fp.map_namespace > 0
+        assert len(fp.player_handles) >= 1
+        assert fp.sync_time > 0
