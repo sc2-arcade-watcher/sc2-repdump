@@ -19,8 +19,7 @@ s2repdump = "s2repdump.bin.dump:main"
 
 [project.optional-dependencies]
 tests = [
-    # "pytest-asyncio>=0.17",
-    "pytest>=6.0",
+    "pytest>=7.0",
 ]
 
 [build-system]
@@ -31,9 +30,8 @@ build-backend = "hatchling.build"
 # package = true
 
 [tool.pytest.ini_options]
-# addopts = ["-ra", "--strict-markers", "--strict-config"]
-testpaths = "tests"
-# xfail_strict = true
-# filterwarnings = ["once::Warning"]
-# asyncio_mode = "auto"
-# asyncio_default_fixture_loop_scope = "function"
+addopts = ["-ra", "--strict-markers"]
+testpaths = ["tests"]
+markers = [
+    "slow: marks tests that parse many replays",
+]

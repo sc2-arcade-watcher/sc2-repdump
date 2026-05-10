@@ -3,15 +3,13 @@
 import sys
 import os
 import json
+import dataclasses
 import argparse
 from enum import Enum
 from typing import List, Optional
 from s2repdump.proc import setup_logger, log
-from s2repdump.utils import enum
 from s2repdump.meta import s2repdump_version, s2protocol_version
-from s2repdump.reader import load_replay
-from s2repdump.types import S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, EMessageRecipient
-from s2repdump.bank import GameBankStorage
+from s2repdump.parser import parse_replay, rebuild_sc2banks
 
 
 class EDataSection(str, Enum):
@@ -57,9 +55,9 @@ ALL_SECTIONS = RAW_SECTIONS | STRUCTURED_SECTIONS
 
 
 def append_prop(data: List, val, key_path: str = ''):
-    if hasattr(val, 'props'):
-        for sub_key in val.props:
-            append_prop(data, val[sub_key], f'{key_path}.{sub_key}'.lstrip('.'))
+    if dataclasses.is_dataclass(val) and not isinstance(val, type):
+        for f in dataclasses.fields(val):
+            append_prop(data, getattr(val, f.name), f'{key_path}.{f.name}'.lstrip('.'))
     elif isinstance(val, dict):
         for k, v in val.items():
             append_prop(data, v, f'{key_path}.{k}'.lstrip('.'))
@@ -78,75 +76,11 @@ def append_prop(data: List, val, key_path: str = ''):
         return r
 
 
-def extract_players(s2rep) -> list:
-    hdkeys = GameParticipant.props
-    results = []
-    for x in s2rep.participants:
-        results.append({name: x[name] for name in hdkeys})
-    return results
-
-
-def extract_chat(s2rep) -> list:
-    results = []
-    for ev in s2rep.decode_message_events():
-        if ev['_event'] != 'NNet.Game.SChatMessage':
-            continue
-
-        if '_userid' in ev:
-            participant = s2rep.participants.get_player_by_uid(ev['_userid']['m_userId'])
-        elif '_playerid' in ev:
-            participant = s2rep.participants.get_player_by_pid(ev['_playerid']['m_playerId'])
-        else:
-            raise Exception('couldn\'t determine user')
-
-        secs = ev['_gameloop'] / 16
-        msg = ev['m_string'].decode('utf8', 'replace')
-
-        results.append({
-            'gameloop': ev['_gameloop'],
-            'time': '%d:%02d:%02d' % (secs / 3600, secs % 3600 / 60, secs % 60),
-            'uid': participant.uid,
-            'recipient': EMessageRecipient[ev['m_recipient']].lower(),
-            'message': msg,
-        })
-    return results
-
-
-def rebuild_sc2banks(s2rep, compact: bool) -> list:
-    results = []
-    for gbmeta in s2rep.banks:
-        pname = gbmeta.player.name
-        if gbmeta.player.handle:
-            pname += ' [%s]' % (gbmeta.player.handle)
-        log.info(f'Rebuilding "{gbmeta.name}.SC2Bank" for player {pname} ..')
-        bank_store = GameBankStorage()
-        bank_store.rebuild_from_meta(gbmeta)
-
-        expected_signature = bank_store.signature()
-        computed_signature = bank_store.compute_signature(s2rep.info.map_info.author_handle, gbmeta.player.handle)
-        if expected_signature is not None and expected_signature != computed_signature:
-            log.warning(
-                'Signature missmatch for player: %s bank: %s! expected: %s computed: %s',
-                pname,
-                bank_store.name,
-                expected_signature,
-                computed_signature
-            )
-
-        results.append({
-            'uid': gbmeta.player.uid,
-            'name': bank_store.name,
-            'expected_signature': expected_signature,
-            'computed_signature': computed_signature,
-            'filename': bank_store.filename(s2rep.info.map_info.author_handle, gbmeta.player.handle),
-            'content': bank_store.tostring(not compact),
-        })
-    return results
-
-
 def dumper(obj):
     if hasattr(obj, 'toJSON'):
         return obj.toJSON()
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return dataclasses.asdict(obj)
     if isinstance(obj, (bytes, bytearray)):
         return obj.decode('utf8', 'ignore')
     else:
@@ -164,23 +98,24 @@ def dump(args):
             separators=(',', ':') if compact else (',', ': '),
         )
 
-    s2rep = load_replay(args.replay_file, args, strict=args.strict)
+    result = parse_replay(args.replay_file, strict=args.strict)
+    s2rep = result._s2rep
     sections = {}
 
-    if hasattr(s2rep, 'info'):
-        sections['info'] = s2rep.info
+    if EDataSection.INFO in args.decode:
+        sections['info'] = result.info
 
-    if hasattr(s2rep, 'lobby'):
-        sections['lobby'] = s2rep.lobby
+    if EDataSection.LOBBY in args.decode:
+        sections['lobby'] = result.lobby
 
     if EDataSection.PLAYERS in args.decode:
-        sections['players'] = extract_players(s2rep)
+        sections['players'] = result.players
 
     if EDataSection.CHAT in args.decode:
-        sections['chat'] = extract_chat(s2rep)
+        sections['chat'] = result.chat
 
     if EDataSection.BANKS in args.decode:
-        sections['banks'] = s2rep.banks
+        sections['banks'] = result.banks
 
     if EDataSection.SC2BANKS in args.decode:
         sections['sc2banks'] = rebuild_sc2banks(s2rep, args.sc2bank_compact)

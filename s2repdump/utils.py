@@ -1,5 +1,5 @@
 import json
-from collections import OrderedDict
+import dataclasses
 
 
 def enum(cls):
@@ -18,36 +18,10 @@ def enum(cls):
     return self
 
 
-def resource(obj):
-    if list in obj.__bases__:
-        return obj
-
-    if not hasattr(obj, '__annotations__'):
-        return obj
-
-    def get_props():
-        return [*obj.__annotations__.keys()]
-
-    @property
-    def get_fields(self):
-        return OrderedDict([k, self[k]] for k in self.props)
-
-    obj.props = get_props()
-    obj.fields = get_fields
-
-    obj.__getitem__ = lambda self, attr: getattr(self, attr) if hasattr(self, attr) else None
-    obj.__setitem__ = lambda self, attr, value: setattr(self, attr, value)
-
-    return obj
-
-
 def to_json(data):
     def defs(d):
-        # if hasattr(d, '__dict__'):
-        #     return vars(d)
-        #     return d.__dict__
-        if hasattr(d, 'fields'):
-            return d.fields
+        if dataclasses.is_dataclass(d) and not isinstance(d, type):
+            return dataclasses.asdict(d)
         else:
             return str(d)
     return json.dumps(data, indent=4, sort_keys=False, ensure_ascii=False, default=defs)

@@ -5,12 +5,11 @@ import datetime
 from typing import List, Optional, Tuple, Union
 from collections import OrderedDict
 from more_itertools import peekable
-from argparse import Namespace as ArgNamespace
 from binascii import b2a_hex, hexlify
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
 from s2repdump.proc import log
-from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, GameParticipantsList, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta
+from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, ProtoFeatures
 
 PROTO_VERSION_MAPPINGS = {
     # 4.12.X
@@ -18,7 +17,35 @@ PROTO_VERSION_MAPPINGS = {
 }
 
 
-def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S2Replay:
+def find_player(participants: List[GameParticipant], features: ProtoFeatures, puid=None, uid=None, pid=None, slot_id=None) -> Optional[GameParticipant]:
+    if puid is not None:
+        if features.user_id_driven:
+            uid = puid
+        else:
+            pid = puid
+
+    try:
+        if uid is not None:
+            return next(p for p in participants if p.uid == uid)
+        elif pid is not None:
+            return next(p for p in participants if p.pid == pid)
+        elif slot_id is not None:
+            return next(p for p in participants if p.working_slot == slot_id)
+        else:
+            raise ValueError('No lookup key provided')
+    except StopIteration:
+        return None
+
+
+def find_player_by_uid(participants: List[GameParticipant], uid: int) -> GameParticipant:
+    return next(p for p in participants if p.uid == uid)
+
+
+def find_player_by_pid(participants: List[GameParticipant], pid: int) -> GameParticipant:
+    return next(p for p in participants if p.pid == pid)
+
+
+def load_replay(filename, strict=False) -> S2Replay:
     s2rep = S2Replay()
 
     # listfile didn't exist in very old builds, such as 1.1.3.16939
@@ -129,40 +156,13 @@ def load_replay(filename, args=ArgNamespace(decode=['info']), strict=False) -> S
 
     battle_lobby_data = read_archive_contents('replay.server.battlelobby')
 
-    # setup
-    if 'info' in args.decode:
-        s2rep.info = setup_info(s2rep)
+    s2rep.info = setup_info(s2rep)
+    setup_battle_lobby(s2rep, battle_lobby_data)
 
-    if 'lobby' in args.decode:
-        setup_battle_lobby(s2rep, battle_lobby_data)
-
-    if 'players' in args.decode and s2rep.init_data:
+    if s2rep.init_data:
         s2rep.participants = setup_participants(s2rep)
-
-        # human_participants = list(filter(lambda x: x.ctrl == EPlayerControl[EPlayerControl.HUMAN], s2rep.participants))
-        battle_players = setup_battle_players(s2rep, battle_lobby_data)
-        log.debug('battle_players', battle_players=list(enumerate(map(lambda x: x.__dict__, battle_players))))
-        i = 0
-        for i, bp in enumerate(battle_players):
-            # p = human_participants[i] # type: GameParticipant
-            p: GameParticipant = None
-            try:
-                p = s2rep.participants.get_player_by_uid(i) # type: GameParticipant
-            except StopIteration:
-                log.warn('Failed to match battle player %s with a participant uid of %d' % (bp.__dict__, i))
-                continue
-            if p:
-                player_name = bp.toon_name.split('#')[0]
-                assert p.name == player_name, 'Player name "%s" doesn\'t match with the one from battle lobby "%s"' % (p.name, bp.toon_name)
-                p.battle_tag = bp.battle_tag
-                p.toon_name = bp.toon_name
-
-    if 'banks' in args.decode and s2rep.init_data:
+        match_battle_tags(s2rep, battle_lobby_data)
         s2rep.banks = setup_banks(s2rep)
-
-    # TODO:
-    # import s2repdump.sbr as sbr
-    # sbr.process(s2rep)
 
     return s2rep
 
@@ -269,6 +269,23 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
     return battle_players
 
 
+def match_battle_tags(s2rep: S2Replay, battle_lobby_data: Optional[bytes]):
+    battle_players = setup_battle_players(s2rep, battle_lobby_data)
+    log.debug('battle_players', battle_players=list(enumerate(map(lambda x: x.__dict__, battle_players))))
+    for i, bp in enumerate(battle_players):
+        p: GameParticipant = None
+        try:
+            p = find_player_by_uid(s2rep.participants, i)
+        except StopIteration:
+            log.warn('Failed to match battle player %s with a participant uid of %d' % (bp.__dict__, i))
+            continue
+        if p:
+            player_name = bp.toon_name.split('#')[0]
+            assert p.name == player_name, 'Player name "%s" doesn\'t match with the one from battle lobby "%s"' % (p.name, bp.toon_name)
+            p.battle_tag = bp.battle_tag
+            p.toon_name = bp.toon_name
+
+
 def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
     region = read_region(s2rep)
     lobby = ReplayBattleLobby()
@@ -342,8 +359,8 @@ def setup_info(s2rep: S2Replay) -> ReplayInfo:
     return info
 
 
-def setup_participants(s2rep: S2Replay):
-    plist = GameParticipantsList(s2rep.features)
+def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
+    plist: List[GameParticipant] = []
 
     for key, dp_entry in enumerate(s2rep.details['m_playerList']):
         if dp_entry['m_control'] in [EPlayerControl.OPEN]: continue
@@ -418,7 +435,7 @@ def setup_participants(s2rep: S2Replay):
             if ev['_event'] != 'NNet.Replay.Tracker.SPlayerSetupEvent': break
             ev = next(trackerevents)
             if ev['m_slotId'] is None: continue
-            p = plist.get_player(slot_id=ev['m_slotId'])
+            p = find_player(plist, s2rep.features, slot_id=ev['m_slotId'])
             if p is None:
                 log.warn('Failed to match a slot_id of %d with a pid of %d' % (ev['m_slotId'], ev['m_playerId']))
                 continue
@@ -451,11 +468,13 @@ def setup_banks(s2rep: S2Replay) -> List[GameBankMeta]:
     gameevents = s2rep.decode_game_events()
     for ev in gameevents:
         if ev['_event'] in BANK_EVENTS:
-            puid = s2rep.features.puid_from_ev(ev)
+            puid = ev['_userid']['m_userId'] if s2rep.features.user_id_driven else ev['_playerid']['m_playerId']
 
             if ev['_event'] == 'NNet.Game.SBankFileEvent':
-                player = s2rep.participants.get_player(puid)
-                banks[puid].append(GameBankMeta(ev['m_name'].decode('ascii'), player))
+                player = find_player(s2rep.participants, s2rep.features, puid=puid)
+                meta = GameBankMeta(name=ev['m_name'].decode('ascii'), uid=player.uid)
+                meta.player = player
+                banks[puid].append(meta)
 
             banks[puid][-1].append_event(ev)
         else:

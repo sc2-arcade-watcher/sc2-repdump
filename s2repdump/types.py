@@ -1,6 +1,9 @@
-from typing import Callable, Dict, Iterable, List
+import dataclasses
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Any, Callable, Dict, Iterable, List, Optional
 from more_itertools import peekable
-from s2repdump.utils import enum, resource
+from s2repdump.utils import enum
 
 
 @enum
@@ -101,75 +104,75 @@ class EGameRealm:
     PTR           = 1
 
 
-@resource
+@dataclass
 class MapInfo:
-    cache_handles: List[str]
-    author_handle: str
+    cache_handles: Optional[List[str]] = None
+    author_handle: Optional[str] = None
 
 
-@resource
+@dataclass
 class ReplayInfo:
-    title: str
-    client_version: str
-    data_build: int
-    base_build: int
-    ngdp_root_key: str
-    replay_hash: str
-    region: EGameRegion
-    timestamp: int
-    elapsed_game_loops: int
-    game_length: str
-    map_info: MapInfo
+    title: Optional[str] = None
+    client_version: Optional[str] = None
+    client_flags: Optional[int] = None
+    data_build: Optional[int] = None
+    base_build: Optional[int] = None
+    ngdp_root_key: Optional[str] = None
+    replay_hash: Optional[str] = None
+    region: Optional[int] = None
+    timestamp: Optional[int] = None
+    elapsed_game_loops: Optional[int] = None
+    game_length: Optional[str] = None
+    map_info: Optional[MapInfo] = None
 
 
-@resource
+@dataclass
 class ReplayBattleHandles:
-    s2mh: List[str]
-    s2mv: List[str]
-    s2ml: List[str]
-    s2ma: List[str]
+    s2mh: Optional[List[str]] = None
+    s2mv: Optional[List[str]] = None
+    s2ml: Optional[List[str]] = None
+    s2ma: Optional[List[str]] = None
 
 
-@resource
+@dataclass
 class ReplayBattlePlayer:
-    toon_name: str
-    battle_tag: str
+    toon_name: Optional[str] = None
+    battle_tag: Optional[str] = None
 
-@resource
+
+@dataclass
 class ReplayBattleLobby:
-    players: List[ReplayBattlePlayer]
-    resource_handles: ReplayBattleHandles
+    players: Optional[List[ReplayBattlePlayer]] = None
+    resource_handles: Optional[ReplayBattleHandles] = None
 
 
-@resource
+@dataclass
 class GameParticipant:
-    idx: int = None
-    pid: int = None
-    uid: int = None
-    name: str = None
-    clan: str = None
-    ctrl: str = None
-    handle: str = None
-    working_slot: int = None
-    color: str = None
-    battle_tag: str = None
-    toon_name: str = None
+    idx: Optional[int] = None
+    pid: Optional[int] = None
+    uid: Optional[int] = None
+    name: Optional[str] = None
+    clan: Optional[str] = None
+    ctrl: Optional[str] = None
+    handle: Optional[str] = None
+    working_slot: Optional[int] = None
+    color: Optional[str] = None
+    battle_tag: Optional[str] = None
+    toon_name: Optional[str] = None
 
 
-@resource
+@dataclass
 class GameBankMeta:
     name: str
     uid: int
-    net_size: int = 0
+    net_size: float = 0
     content_size: int = 0
     sections_count: int = 0
     keys_count: int = 0
     signed: bool = False
 
-    def __init__(self, name, player: GameParticipant):
-        self.name = name
-        self.uid = player.uid
-        self.player = player
+    def __post_init__(self):
+        self.player = None
         self.events = []
 
     def append_event(self, ev):
@@ -191,68 +194,87 @@ class GameBankMeta:
         self.net_size += ev['_bits'] / 8
 
     def toJSON(self):
-        return self.fields
+        return dataclasses.asdict(self)
 
 
-@resource
+@dataclass
 class ProtoFeatures:
-    user_id_driven: bool
-    working_slots: bool
-    tracker_present: bool
-    tracker_player_pid: bool
-
-    def puid_from_ev(self, ev):
-        return ev['_userid']['m_userId'] if self.user_id_driven else ev['_playerid']['m_playerId']
+    user_id_driven: bool = False
+    working_slots: bool = False
+    tracker_present: bool = False
+    tracker_player_pid: bool = False
 
 
-@resource
-class GameParticipantsList(list):
-    def __init__(self, features: ProtoFeatures):
-        super().__init__(self)
-        self.features = features
-
-    def get_player(self, puid=None, uid=None, pid=None, slot_id=None) -> GameParticipant:
-        if puid is not None:
-            if self.features.user_id_driven:
-                uid = puid
-            else:
-                pid = puid
-
-        try:
-            if uid is not None:
-                return next(filter(lambda x: x.uid == uid, self))
-            elif pid is not None:
-                return next(filter(lambda x: x.pid == pid, self))
-            elif slot_id is not None:
-                return next(filter(lambda x: x.working_slot == slot_id, self))
-            else:
-                raise Exception()
-        except StopIteration:
-            return None
-
-    def get_player_by_uid(self, uid):
-        return next(filter(lambda x: x.uid == uid, self))
-
-    def get_player_by_pid(self, pid):
-        return next(filter(lambda x: x.pid == pid, self))
+@dataclass
+class ChatMessage:
+    gameloop: int
+    time: str
+    uid: int
+    recipient: str
+    message: str
 
 
-@resource
+@dataclass
+class SC2BankResult:
+    uid: int
+    name: str
+    expected_signature: Optional[str]
+    computed_signature: str
+    filename: str
+    content: str
+
+
+class ReplayDump:
+    """Lazy-loading replay dump. Fields are resolved on first access and cached."""
+
+    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks):
+        self._s2rep = s2rep
+        self._extract_chat = extract_chat
+        self._rebuild_sc2banks = rebuild_sc2banks
+
+    @property
+    def info(self) -> ReplayInfo:
+        return self._s2rep.info
+
+    @property
+    def lobby(self) -> ReplayBattleLobby:
+        return self._s2rep.lobby
+
+    @cached_property
+    def players(self) -> List[GameParticipant]:
+        return list(self._s2rep.participants) if self._s2rep.participants else []
+
+    @cached_property
+    def chat(self) -> List[ChatMessage]:
+        return self._extract_chat(self._s2rep)
+
+    @cached_property
+    def banks(self) -> List[GameBankMeta]:
+        return self._s2rep.banks if self._s2rep.banks else []
+
+    @cached_property
+    def sc2banks(self) -> List[SC2BankResult]:
+        if not self._s2rep.banks:
+            return []
+        return self._rebuild_sc2banks(self._s2rep, False)
+
+
+@dataclass
 class S2Replay:
-    proto_build: int
-    protocol: __module__
-    features: ProtoFeatures = ProtoFeatures()
+    proto_build: Optional[int] = None
+    protocol: Any = None
+    features: ProtoFeatures = field(default_factory=ProtoFeatures)
 
-    header: dict
-    details: dict
-    init_data: dict
+    header: Optional[dict] = None
+    details: Optional[dict] = None
+    init_data: Optional[dict] = None
 
-    info: ReplayInfo
-    lobby: ReplayBattleLobby
-    participants: GameParticipantsList
-    banks: List[GameBankMeta]
+    info: ReplayInfo = field(default_factory=ReplayInfo)
+    lobby: ReplayBattleLobby = field(default_factory=ReplayBattleLobby)
+    participants: Optional[List[GameParticipant]] = None
+    banks: Optional[List[GameBankMeta]] = None
 
-    decode_game_attributes: Callable[[], peekable]
-    decode_game_events: Callable[[], peekable]
-    decode_message_events: Callable[[], peekable]
-    decode_tracker_events: Callable[[], peekable]
+    decode_game_attributes: Optional[Callable] = None
+    decode_game_events: Optional[Callable] = None
+    decode_message_events: Optional[Callable] = None
+    decode_tracker_events: Optional[Callable] = None
