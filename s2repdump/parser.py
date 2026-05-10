@@ -3,6 +3,7 @@ from s2repdump.proc import log
 from s2repdump.reader import load_replay, find_player_by_uid, find_player_by_pid
 from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, ReplayAttributes, EMessageRecipient, ReplayDump
 from s2repdump.bank import GameBankStorage
+from s2repdump.sbr import extract_match_data
 
 GAME_SCOPE = 16
 
@@ -96,4 +97,4 @@ def extract_attributes(s2rep: S2Replay) -> ReplayAttributes:
 def parse_replay(filename: str, strict: bool = False) -> ReplayDump:
     """Parse a replay file. Fields are lazy-loaded on first access."""
     s2rep = load_replay(filename, strict=strict)
-    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks, extract_attributes)
+    return ReplayDump(s2rep, extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data)

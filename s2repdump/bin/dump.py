@@ -30,6 +30,7 @@ class EDataSection(str, Enum):
     BANKS = 'banks'
     SC2BANKS = 'sc2banks'
     ATTRIBUTES = 'attributes'
+    MATCH = 'match'
 
 
 RAW_SECTIONS = frozenset({
@@ -51,6 +52,7 @@ STRUCTURED_SECTIONS = frozenset({
     EDataSection.BANKS,
     EDataSection.SC2BANKS,
     EDataSection.ATTRIBUTES,
+    EDataSection.MATCH,
 })
 
 ALL_SECTIONS = RAW_SECTIONS | STRUCTURED_SECTIONS
@@ -124,6 +126,9 @@ def dump(args):
 
     if EDataSection.ATTRIBUTES in args.decode:
         sections['attributes'] = result.attributes
+
+    if EDataSection.MATCH in args.decode:
+        sections['match_data'] = result.match_data
 
     if len(sections) == 0:
         log.info('No sections to dump')

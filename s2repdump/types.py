@@ -1,6 +1,6 @@
 import dataclasses
 from dataclasses import dataclass, field
-from enum import IntEnum
+from enum import Enum, IntEnum
 from functools import cached_property
 from typing import Any, Callable, Dict, Iterable, List, Optional
 from more_itertools import peekable
@@ -246,14 +246,83 @@ class ReplayAttributes:
     players: Dict[int, Dict[str, str]] = field(default_factory=dict)
 
 
+class ESBTechType(str, Enum):
+    UPGRADE = 'Upgrade'
+    INSTALL = 'Install'
+    OTHER = 'Other'
+
+
+class ESBKillClass(str, Enum):
+    CAPITAL_SHIP = 'CapitalShip'
+    OBF = 'OBF'
+    SPAWNED_UNIT = 'SpawnedUnit'
+    AI_BASE = 'AIBase'
+    AI_TOWER = 'AITower'
+    AI_FIGHTER = 'AIFighter'
+
+
+class ESBResultCondition(str, Enum):
+    ENEMY_BASE_DESTROYED = 'EnemyBaseDestroyed'
+    ALL_ENEMY_PLAYERS_KILLED = 'AllEnemyPlayersKilled'
+    ENEMY_TEAM_SURRENDERED = 'EnemyTeamSurrendered'
+    UNKNOWN = 'Unknown'
+
+
+@dataclass
+class SBGamePlayerTechEvent:
+    tech_name: str
+    tech_type: str
+    gameloop: int
+
+
+@dataclass
+class SBGamePlayer:
+    unit_type: Optional[str] = None
+    ship_type: Optional[str] = None
+    ship_kill_count: int = 0
+    farm_kill_count: int = 0
+    tech_tree: List['SBGamePlayerTechEvent'] = field(default_factory=list)
+    died_at: Optional[int] = None
+    killed_by: Optional[int] = None
+    minerals_count: int = 0
+    minerals_current: int = 0
+
+
+@dataclass
+class SBGameKillEvent:
+    killer_unit_type: str
+    killer_player_id: int
+    killing_unit_type: Optional[str]
+    killing_player_id: Optional[int]
+    kill_class: Optional[str]
+    minerals_bounty: int
+    gameloop: int
+
+
+@dataclass
+class SBGameTeam:
+    ai_player: SBGamePlayer
+    players: List[SBGamePlayer] = field(default_factory=list)
+    has_won: bool = False
+
+
+@dataclass
+class SBGameMatchData:
+    teams: List[SBGameTeam] = field(default_factory=list)
+    kill_events: List[SBGameKillEvent] = field(default_factory=list)
+    winner_team: Optional[int] = None
+    result_condition: str = ESBResultCondition.UNKNOWN.value
+
+
 class ReplayDump:
     """Lazy-loading replay dump. Fields are resolved on first access and cached."""
 
-    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks, extract_attributes):
+    def __init__(self, s2rep: 'S2Replay', extract_chat, rebuild_sc2banks, extract_attributes, extract_match_data):
         self._s2rep = s2rep
         self._extract_chat = extract_chat
         self._rebuild_sc2banks = rebuild_sc2banks
         self._extract_attributes = extract_attributes
+        self._extract_match_data = extract_match_data
 
     @property
     def info(self) -> ReplayInfo:
@@ -284,6 +353,10 @@ class ReplayDump:
     @cached_property
     def attributes(self) -> 'ReplayAttributes':
         return self._extract_attributes(self._s2rep)
+
+    @cached_property
+    def match_data(self) -> Optional['SBGameMatchData']:
+        return self._extract_match_data(self)
 
 
 @dataclass
