@@ -9,7 +9,7 @@ from binascii import b2a_hex, hexlify
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
 from s2repdump.proc import log
-from s2repdump.types import EGameRegion, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, ProtoFeatures
+from s2repdump.types import EGameRegion, EGameResult, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, ProtoFeatures
 
 PROTO_VERSION_MAPPINGS = {
     # 4.12.X
@@ -376,6 +376,8 @@ def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
             else:
                 pinfo.handle = None
         pinfo.ctrl = EPlayerControl[dp_entry['m_control']]
+        pinfo.result = EGameResult(dp_entry['m_result'])
+        pinfo.team_id = dp_entry['m_teamId']
 
         if dp_entry['m_name']:
             tmp = dp_entry['m_name'].decode('utf8').split('<sp/>')

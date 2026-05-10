@@ -1,5 +1,6 @@
 import dataclasses
 from dataclasses import dataclass, field
+from enum import IntEnum
 from functools import cached_property
 from typing import Any, Callable, Dict, Iterable, List, Optional
 from more_itertools import peekable
@@ -146,6 +147,13 @@ class ReplayBattleLobby:
     resource_handles: Optional[ReplayBattleHandles] = None
 
 
+class EGameResult(IntEnum):
+    UNKNOWN = 0
+    WIN = 1
+    LOSS = 2
+    UNDECIDED = 3
+
+
 @dataclass
 class GameParticipant:
     idx: Optional[int] = None
@@ -159,6 +167,8 @@ class GameParticipant:
     color: Optional[str] = None
     battle_tag: Optional[str] = None
     toon_name: Optional[str] = None
+    result: Optional[EGameResult] = None
+    team_id: Optional[int] = None
 
 
 @dataclass
