@@ -4,7 +4,7 @@ import sys
 import os
 import json
 import argparse
-from typing import List
+from typing import List, Optional
 from s2repdump.proc import setup_logger, log
 from s2repdump.utils import enum
 from s2repdump.meta import S2REPDUMP_VERSION
@@ -53,7 +53,9 @@ def dump(args):
         else:
             return obj.__dict__
 
-    def jdump(obj, compact: bool = False):
+    def jdump(obj, compact: Optional[bool] = None):
+        if compact is None:
+            compact = args.json_compact
         return json.dumps(
             obj,
             default=dumper,
@@ -64,21 +66,30 @@ def dump(args):
     s2rep = load_replay(args.replay_file, args, strict=args.strict)
     sections = {}
 
-    # sections['header'] = s2rep.header
-    # sections['init_data'] = s2rep.init_data
-    # sections['gameevents'] = s2rep.gameevents
-    # sections['messageevents'] = s2rep.messageevents
-    # sections['trackerevents'] = s2rep.trackerevents
-
-    if 'attributes' in args.decode:
+    if 'r_attributes' in args.decode:
         game_attributes = s2rep.decode_game_attributes()
-        print(jdump(game_attributes, compact=args.json_compact))
+        print(jdump(game_attributes))
 
+    if 'r_header' in args.decode:
+        print(jdump(s2rep.header))
 
-    if 'tracker' in args.decode:
-        tracker_events = s2rep.decode_tracker_events()
-        for x in tracker_events:
-            print(jdump(x, compact=True))
+    if 'r_details' in args.decode:
+        print(jdump(s2rep.details))
+
+    if 'r_initdata' in args.decode:
+        print(jdump(s2rep.init_data))
+
+    if 'r_tracker' in args.decode:
+        for x in s2rep.decode_tracker_events():
+            print(jdump(x))
+
+    if 'r_game' in args.decode:
+        for x in s2rep.decode_game_events():
+            print(jdump(x))
+
+    if 'r_message' in args.decode:
+        for x in s2rep.decode_message_events():
+            print(jdump(x))
 
     if hasattr(s2rep, 'info'):
         sections['info'] = s2rep.info
@@ -161,12 +172,21 @@ def dump(args):
                 'content': bank_store.tostring(not args.sc2bank_compact),
             })
 
-    print(jdump(sections, compact=args.json_compact))
+    print(jdump(sections))
 
 
 def main():
     prog_version = ('%s (s2protocol %s)' % (S2REPDUMP_VERSION, s2protocol_version()))
     data_sections = [
+        # --- RAW
+        'r_attributes',
+        'r_header',
+        'r_details',
+        'r_initdata',
+        'r_tracker',
+        'r_game',
+        'r_message',
+        # --- STRUCTURED
         'header',
         'info',
         'lobby',
@@ -190,7 +210,7 @@ def main():
     comg.add_argument('--strict', help='do not try to decode replays if there\'s not matching protocol', action='store_true')
 
     comg = parser.add_argument_group('actions')
-    comg.add_argument('-d', '--decode', type=str, action='append', default=list(), help='decode and output specified data section')
+    comg.add_argument('-d', '--decode', type=str, action='extend', default=[], help='decode and output specified data section', choices=data_sections, nargs='+')
     comg.add_argument('--sc2bank-compact', help='output sc2bank as compact XML', action='store_true')
 
     args = parser.parse_args()
