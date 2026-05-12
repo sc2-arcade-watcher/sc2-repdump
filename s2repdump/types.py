@@ -294,6 +294,7 @@ class SBGamePlayer:
     killed_by: Optional[int] = None
     minerals_count: int = 0
     minerals_current: int = 0
+    player_id: Optional[int] = None
 
 
 @dataclass
