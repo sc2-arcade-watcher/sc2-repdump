@@ -246,12 +246,17 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
             log.debug('No matches found')
             continue
         if len(matches) > 3:
-            matches = matches[:3 - len(matches)]
+            matches = matches[:3]
         log.debug('matches', matches=matches)
+        if len(matches) < 3:
+            log.warn('setup_battle_players: expected 3 name matches, got %d — skipping entry' % len(matches))
+            continue
         log.debug('end', start=matches[0].start(), end=matches[2].end())
 
-        assert len(matches) == 3
-        assert matches[0]['name'] == matches[1]['name']
+        if matches[0]['name'] != matches[1]['name']:
+            log.warn('setup_battle_players: name mismatch %s != %s — skipping entry' % (
+                matches[0]['name'], matches[1]['name']))
+            continue
 
         p = ReplayBattlePlayer()
         battle_players.append(p)
@@ -281,7 +286,9 @@ def match_battle_tags(s2rep: S2Replay, battle_lobby_data: Optional[bytes]):
             continue
         if p:
             player_name = bp.toon_name.split('#')[0]
-            assert p.name == player_name, 'Player name "%s" doesn\'t match with the one from battle lobby "%s"' % (p.name, bp.toon_name)
+            if p.name != player_name:
+                log.warn('match_battle_tags: name mismatch participant="%s" battle_lobby="%s" — skipping battle tag' % (p.name, bp.toon_name))
+                continue
             p.battle_tag = bp.battle_tag
             p.toon_name = bp.toon_name
 
@@ -425,10 +432,14 @@ def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
             # pinfo.pid = pinfo.working_slot + 1
 
         if dp_entry['m_control'] == EPlayerControl.COMPUTER:
-            assert pinfo.working_slot is not None
+            if pinfo.working_slot is None:
+                log.warn('setup_players: COMPUTER player has no working_slot, skipping')
+                continue
 
         if dp_entry['m_control'] == EPlayerControl.HUMAN:
-            assert pinfo.uid is not None
+            if pinfo.uid is None:
+                log.warn('setup_players: HUMAN player has no uid, skipping')
+                continue
 
     if s2rep.features.tracker_player_pid:
         trackerevents = s2rep.decode_tracker_events()
