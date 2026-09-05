@@ -1,12 +1,15 @@
 [project]
 name = "s2repdump"
 version = "2.0.1"
-authors = [
-    {name = "Talv"}
-]
-requires-python = ">=3.10"
+authors = [{name = "Talv"}]
+requires-python = ">=3.14"
 dependencies = [
+    # Do not tighten this pin. `~=5.0.14` admits 5.0.16, which is what parses
+    # current SBR replays — a newer s2protocol is what adds newer SC2 builds.
     "s2protocol ~= 5.0.14",
+    # reader.py imports mpyq directly. Upstream never declared it and relied on
+    # it arriving transitively via s2protocol; declared here so it cannot break.
+    "mpyq >= 0.2.5",
     "tabulate >= 0.8",
     "colorlog >= 6.6",
     "more-itertools >= 10.2",
@@ -15,23 +18,20 @@ dependencies = [
 
 [project.scripts]
 s2repdump = "s2repdump.bin.dump:main"
-# s2repdump-serve = "s2repdump.bin.api:main"
 
 [project.optional-dependencies]
-tests = [
-    "pytest>=7.0",
-]
+tests = ["pytest>=7.0"]
 
 [build-system]
 requires = ["hatchling >= 1.26"]
 build-backend = "hatchling.build"
 
-# [tool.uv]
-# package = true
+# Explicit, as in packages/sbr-tools: tests/ sits beside the package, so leave
+# nothing for auto-discovery to guess at.
+[tool.hatch.build.targets.wheel]
+packages = ["s2repdump"]
 
 [tool.pytest.ini_options]
 addopts = ["-ra", "--strict-markers"]
 testpaths = ["tests"]
-markers = [
-    "slow: marks tests that parse many replays",
-]
+markers = ["slow: marks tests that parse many replays"]

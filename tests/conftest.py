@@ -3,7 +3,7 @@ from s2repdump.proc import setup_logger
 
 setup_logger(0, quiet=True)
 
-REPLAYS_DIR = Path(__file__).parent.parent / "test_replays"
+REPLAYS_DIR = Path(__file__).parent / "fixtures" / "replays"
 
 
 def get_replay_files():
