@@ -8,13 +8,33 @@ from more_itertools import peekable
 from binascii import b2a_hex, hexlify
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
+from s2repdump import protocols as legacy_protocols
 from s2repdump.proc import log
 from s2repdump.types import EGameRegion, EGameResult, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, ProtoFeatures
 
-PROTO_VERSION_MAPPINGS = {
-    # 4.12.X
-    # 80188: 79998,
-}
+# Alias table lives in `s2repdump.protocols.ALIASES` (builds whose spec duplicates an
+# older build's); it is consulted before any module lookup, not only on failure.
+
+# Upstream's regenerated modules for builds < 24944 lack a player-id typeid and cannot
+# decode game events; the vendored originals under `s2repdump.protocols` can. Above that,
+# upstream is authoritative and the vendored set only fills builds it does not ship.
+LEGACY_PROTO_MAX_BUILD = 24944
+
+
+def _all_proto_builds() -> List[int]:
+    upstream = [int(re.sub(r'^protocol([0-9]+)\.py$', '\\1', x)) for x in versions.list_all()]
+    return sorted(set(upstream) | set(legacy_protocols.list_builds()))
+
+
+def load_protocol(build: int):
+    build = legacy_protocols.resolve(build)
+    order = (legacy_protocols, versions) if build < LEGACY_PROTO_MAX_BUILD else (versions, legacy_protocols)
+    for source in order:
+        try:
+            return source.build(build)
+        except ImportError:
+            continue
+    raise ImportError(f'No module named protocol{build:05d}')
 
 
 def find_player(participants: List[GameParticipant], features: ProtoFeatures, puid=None, uid=None, pid=None, slot_id=None) -> Optional[GameParticipant]:
@@ -102,24 +122,21 @@ def load_replay(filename, strict=False) -> S2Replay:
     s2rep.features.tracker_player_pid = s2rep.proto_build >= 25604
 
     try:
-        s2rep.protocol = versions.build(s2rep.proto_build)
+        s2rep.protocol = load_protocol(s2rep.proto_build)
     except ImportError as e:
         log.warn('Unsupported protocol: (%s)' % (str(e)))
         if strict:
             log.critical('Aborting, because of strict mode.')
             sys.exit(1)
 
-        try:
-            fallbackBuild = PROTO_VERSION_MAPPINGS[s2rep.proto_build]
-        except KeyError:
-            proto_mods = [int(re.sub(r'^protocol([0-9]+)\.py$', '\\1', x)) for x in versions.list_all()]
-            tmp = [abs(i - s2rep.proto_build) for i in proto_mods]
-            idx = tmp.index(min(tmp))
-            # always favorize newer protos in case of up to date replays
-            if s2rep.proto_build > 70000 and len(proto_mods) >= (idx + 2):
-                idx += 1
-            fallbackBuild = proto_mods[idx]
-        s2rep.protocol = versions.build(fallbackBuild)
+        proto_mods = _all_proto_builds()
+        tmp = [abs(i - s2rep.proto_build) for i in proto_mods]
+        idx = tmp.index(min(tmp))
+        # always favorize newer protos in case of up to date replays
+        if s2rep.proto_build > 70000 and len(proto_mods) >= (idx + 2):
+            idx += 1
+        fallbackBuild = proto_mods[idx]
+        s2rep.protocol = load_protocol(fallbackBuild)
         log.warn('Attempting to use %s instead' % s2rep.protocol.__name__)
 
     # read files
@@ -161,7 +178,8 @@ def load_replay(filename, strict=False) -> S2Replay:
 
     if s2rep.init_data:
         s2rep.participants = setup_participants(s2rep)
-        match_battle_tags(s2rep, battle_lobby_data)
+        if battle_lobby_data is not None:
+            match_battle_tags(s2rep, battle_lobby_data)
         s2rep.banks = setup_banks(s2rep)
 
     return s2rep
@@ -297,7 +315,8 @@ def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
     region = read_region(s2rep)
     lobby = ReplayBattleLobby()
 
-    raw_resource_handles = list(dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content, flags=re.ASCII)))
+    # WoL replays have no replay.server.battlelobby at all
+    raw_resource_handles = list(dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content or b'', flags=re.ASCII)))
     header_handles = filter(lambda x: x[0:4].decode() == 's2mh', raw_resource_handles)
     visual_handles = filter(lambda x: x[0:4].decode() == 's2mv', raw_resource_handles)
     localization_handles = filter(lambda x: x[0:4].decode() == 's2ml', raw_resource_handles)
@@ -324,7 +343,8 @@ def setup_info(s2rep: S2Replay) -> ReplayInfo:
         str(s2rep.header['m_version']['m_build']),
     ])
     info.client_flags = s2rep.header['m_version']['m_flags']
-    info.data_build = s2rep.header['m_dataBuildNum']
+    # absent before HotS; WoL headers carry only m_build
+    info.data_build = s2rep.header.get('m_dataBuildNum', s2rep.header['m_version']['m_build'])
     info.base_build = s2rep.header['m_version']['m_baseBuild']
     if 'm_ngdpRootKey' in s2rep.header:
         info.ngdp_root_key = b2a_hex(s2rep.header['m_ngdpRootKey']['m_data']).decode()
@@ -370,19 +390,25 @@ def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
     plist: List[GameParticipant] = []
 
     for key, dp_entry in enumerate(s2rep.details['m_playerList']):
-        if dp_entry['m_control'] in [EPlayerControl.OPEN]: continue
+        control = dp_entry['m_control']
+        if control == EPlayerControl.OPEN:
+            # WoL details can record a human who left as OPEN + observe=1 while keeping
+            # their toon, name and result; their pid still owns chat and bank events
+            if s2rep.features.working_slots or not dp_entry['m_toon']['m_id']:
+                continue
+            control = EPlayerControl.HUMAN
 
         pinfo = GameParticipant()
         plist.append(pinfo)
 
         pinfo.idx = key + 1
 
-        if dp_entry['m_control'] == EPlayerControl.HUMAN:
+        if control == EPlayerControl.HUMAN:
             if dp_entry['m_toon']['m_region']:
                 pinfo.handle = '%d-S2-%d-%d' % (dp_entry['m_toon']['m_region'], dp_entry['m_toon']['m_realm'], dp_entry['m_toon']['m_id'])
             else:
                 pinfo.handle = None
-        pinfo.ctrl = EPlayerControl[dp_entry['m_control']]
+        pinfo.ctrl = EPlayerControl[control]
         pinfo.result = EGameResult(dp_entry['m_result'])
         pinfo.team_id = dp_entry['m_teamId']
 
@@ -429,14 +455,16 @@ def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
             # attempt to determine the player_id
             # in newer protos we'll relay on `SPlayerSetupEvent` event from the tracker that will be fetched later
             log.info('pinfo %s', pinfo.__dict__)
-            # pinfo.pid = pinfo.working_slot + 1
+            if not s2rep.features.working_slots:
+                # WoL game events carry a 1-based player id, in lobby slot order
+                pinfo.pid = pinfo.working_slot + 1
 
-        if dp_entry['m_control'] == EPlayerControl.COMPUTER:
+        if control == EPlayerControl.COMPUTER:
             if pinfo.working_slot is None:
                 log.warn('setup_players: COMPUTER player has no working_slot, skipping')
                 continue
 
-        if dp_entry['m_control'] == EPlayerControl.HUMAN:
+        if control == EPlayerControl.HUMAN:
             if pinfo.uid is None:
                 log.warn('setup_players: HUMAN player has no uid, skipping')
                 continue
