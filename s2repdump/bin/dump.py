@@ -10,6 +10,7 @@ from typing import List, Optional
 from s2repdump.proc import setup_logger, log
 from s2repdump.meta import s2repdump_version, s2protocol_version
 from s2repdump.parser import parse_replay, rebuild_sc2banks
+from s2repdump import battlelobby
 
 
 class EDataSection(str, Enum):
@@ -25,6 +26,7 @@ class EDataSection(str, Enum):
     HEADER = 'header'
     INFO = 'info'
     LOBBY = 'lobby'
+    BATTLELOBBY = 'battlelobby'
     PLAYERS = 'players'
     CHAT = 'chat'
     BANKS = 'banks'
@@ -48,6 +50,7 @@ STRUCTURED_SECTIONS = frozenset({
     EDataSection.HEADER,
     EDataSection.INFO,
     EDataSection.LOBBY,
+    EDataSection.BATTLELOBBY,
     EDataSection.PLAYERS,
     EDataSection.CHAT,
     EDataSection.BANKS,
@@ -113,6 +116,9 @@ def dump(args):
 
     if EDataSection.LOBBY in args.decode:
         sections['lobby'] = result.lobby
+
+    if EDataSection.BATTLELOBBY in args.decode:
+        sections['battlelobby'] = battlelobby.to_json(result.battle_lobby, metadata=args.metadata)
 
     if EDataSection.PLAYERS in args.decode:
         sections['players'] = result.players
@@ -180,6 +186,7 @@ def main():
     comg.add_argument('-q', '--quiet', action='store_true')
     comg.add_argument('-V', '--version', action='version', version='%(prog)s ' + prog_version)
     comg.add_argument('-J', '--json-compact', help='output data as compact JSON', action='store_true')
+    comg.add_argument('--metadata', help='include available decode diagnostics in output', action='store_true')
     # comg.add_argument('-f', '--force', action='store_true', help='force certain operations that otherwise would\'ve been aborted - such overwriting existing files')
     comg.add_argument('--strict', help='do not try to decode replays if there\'s not matching protocol', action='store_true')
 

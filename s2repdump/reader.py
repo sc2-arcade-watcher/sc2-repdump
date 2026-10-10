@@ -1,14 +1,15 @@
-import os
 import sys
 import re
 import datetime
 from typing import List, Optional, Tuple, Union
 from collections import OrderedDict
 from more_itertools import peekable
-from binascii import b2a_hex, hexlify
+from binascii import b2a_hex
 from mpyq import MPQArchive
 from s2protocol import versions, decoders
 from s2repdump import protocols as legacy_protocols
+from s2repdump.battlelobby import BattleLobbyDecodeError, client_identities, decode_battle_lobby
+from s2repdump.handles import CacheHandle, depot_url
 from s2repdump.proc import log
 from s2repdump.types import EGameRegion, EGameResult, ReplayBattleHandles, ReplayBattleLobby, ReplayBattlePlayer, S2Replay, MapInfo, EPlayerControl, ReplayInfo, GameParticipant, EObserve, GameBankMeta, ProtoFeatures
 
@@ -174,7 +175,7 @@ def load_replay(filename, strict=False) -> S2Replay:
     battle_lobby_data = read_archive_contents('replay.server.battlelobby')
 
     s2rep.info = setup_info(s2rep)
-    setup_battle_lobby(s2rep, battle_lobby_data)
+    setup_battle_lobby(s2rep, battle_lobby_data, strict=strict)
 
     if s2rep.init_data:
         s2rep.participants = setup_participants(s2rep)
@@ -196,20 +197,9 @@ def read_region(s2rep: S2Replay):
 
 
 def parse_resource_handle(region: EGameRegion, x: bytes):
-    rcode = str(EGameRegion[region]).lower()
-    if region == EGameRegion.CN:
-        # baseDepotURL = 'http://%s-s2-depot.necdn.leihuo.netease.com:80/' % rcode
-        baseDepotURL = 'https://%s-s2-depot.necdn.leihuo.netease.com/' % rcode
-    else:
-        # baseDepotURL = 'http://%s-s2-depot.classic.blizzard.com:80/' % rcode
-        baseDepotURL = 'https://%s-s2-depot.classic.blizzard.com/' % rcode
-    return ''.join((
-        baseDepotURL,
-        b2a_hex(x[8:]).decode(),
-        '.',
-        x[0:4].decode(),
-        # b2a_hex(x[0:4]).decode()
-    ))
+    """Depot URL for a raw cache handle, in the depot of `region` (the map author's)."""
+    handle = CacheHandle.parse(x)
+    return depot_url(str(EGameRegion[region]), handle.hash, handle.purpose)
 
 
 def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
@@ -250,30 +240,19 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
         offset = tmpdata.start()
         data = content[offset-64:offset+180]
 
-        if os.environ.get('S2REP_DEBUG') == '1':
-            log.debug('payload', offset=offset, len=len(data), data=hexlify(data, sep=" ", bytes_per_sep=1).decode('utf-8', 'ignore'))
-            sys.stdout.buffer.write(b''.join([b'\xff' for x in range(64)]))
-            sys.stdout.buffer.write(data)
-            # print(hexlify(data, sep=" ", bytes_per_sep=8).decode('utf-8', 'ignore'))
-
         matches = []
         for x in re.finditer(rb'(?:[\x00-\x2F])(?P<name>[\x24-\xf0]+#[\d]+)(?:[\x00-\x20])', data, flags=re.IGNORECASE):
-            log.debug(x['name'].decode('utf-8'))
             matches.append(x)
         if len(matches) == 0:
             log.debug('No matches found')
             continue
         if len(matches) > 3:
             matches = matches[:3]
-        log.debug('matches', matches=matches)
         if len(matches) < 3:
             log.warn('setup_battle_players: expected 3 name matches, got %d — skipping entry' % len(matches))
             continue
-        log.debug('end', start=matches[0].start(), end=matches[2].end())
-
         if matches[0]['name'] != matches[1]['name']:
-            log.warn('setup_battle_players: name mismatch %s != %s — skipping entry' % (
-                matches[0]['name'], matches[1]['name']))
+            log.warn('setup_battle_players: name mismatch — skipping entry')
             continue
 
         p = ReplayBattlePlayer()
@@ -281,52 +260,69 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
         p.toon_name = matches[1]['name'].decode('utf-8')
         p.battle_tag = matches[2]['name'].decode('utf-8')
 
-        # get handle
-        handle_data = data[matches[0].end()-1:matches[0].end()+51+5]
-        log.debug('handle data', hd=hexlify(handle_data, sep=" ", bytes_per_sep=1).decode('utf-8'))
-        # sys.stdout.buffer.write(handle_data)
-
-        # find m_accountNickname (battle_tag)
-        # p.battle_tag = re.findall(r'\w{1,16}#\d+', content[offset:].decode('utf-8', 'ignore'), flags=re.UNICODE)[0]
-
     return battle_players
 
 
 def match_battle_tags(s2rep: S2Replay, battle_lobby_data: Optional[bytes]):
-    battle_players = setup_battle_players(s2rep, battle_lobby_data)
-    log.debug('battle_players', battle_players=list(enumerate(map(lambda x: x.__dict__, battle_players))))
+    """Copy toon names and BattleTags from the lobby's clients onto participants.
+
+    A decoded client is matched by toon handle, which `replay.details` also
+    records. Its player scope is not reliable for this: some lobbies skip scopes,
+    so scope N is not always participant uid N. The byte-pattern fallback has
+    neither and relies on list order. Either way the participant's name must
+    equal the toon name's, or nothing is copied.
+    """
+    battle_players = s2rep.battle_players
+    if battle_players is None:
+        battle_players = setup_battle_players(s2rep, battle_lobby_data)
+    by_handle = {p.handle: p for p in s2rep.participants if p.handle}
     for i, bp in enumerate(battle_players):
-        p: GameParticipant = None
-        try:
-            p = find_player_by_uid(s2rep.participants, i)
-        except StopIteration:
-            log.warn('Failed to match battle player %s with a participant uid of %d' % (bp.__dict__, i))
-            continue
-        if p:
-            player_name = bp.toon_name.split('#')[0]
-            if p.name != player_name:
-                log.warn('match_battle_tags: name mismatch participant="%s" battle_lobby="%s" — skipping battle tag' % (p.name, bp.toon_name))
+        if bp.toon_handle is not None:
+            p = by_handle.get(bp.toon_handle)
+            if p is None:
+                continue  # a client without a participant slot, e.g. an observer who left
+        else:
+            try:
+                p = find_player_by_uid(s2rep.participants, i)
+            except StopIteration:
+                log.warn('match_battle_tags: no participant with uid %d' % i)
                 continue
-            p.battle_tag = bp.battle_tag
-            p.toon_name = bp.toon_name
+        if not (bp.toon_name and bp.battle_tag):
+            continue
+        if p.name != bp.toon_name.split('#')[0]:
+            log.warn('match_battle_tags: name mismatch for %s — skipping battle tag' % (p.handle or 'uid %s' % p.uid))
+            continue
+        p.battle_tag = bp.battle_tag
+        p.toon_name = bp.toon_name
 
 
-def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes]):
+def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes], strict: bool = False):
     region = read_region(s2rep)
     lobby = ReplayBattleLobby()
 
-    # WoL replays have no replay.server.battlelobby at all
-    raw_resource_handles = list(dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content or b'', flags=re.ASCII)))
-    header_handles = filter(lambda x: x[0:4].decode() == 's2mh', raw_resource_handles)
-    visual_handles = filter(lambda x: x[0:4].decode() == 's2mv', raw_resource_handles)
-    localization_handles = filter(lambda x: x[0:4].decode() == 's2ml', raw_resource_handles)
-    archive_handles = filter(lambda x: x[0:4].decode() == 's2ma', raw_resource_handles)
+    if content:
+        try:
+            s2rep.battle_lobby = decode_battle_lobby(content)
+            s2rep.battle_players = client_identities(s2rep.battle_lobby)
+        except BattleLobbyDecodeError as error:
+            # Lenient: keep the byte-pattern BattleTag scan and the handle scan below.
+            if strict:
+                raise
+            s2rep.battle_lobby = None
+            log.warn('battlelobby: %s', error)
 
-    lobby.resource_handles = ReplayBattleHandles()
-    lobby.resource_handles.s2mh = [*map(lambda x: parse_resource_handle(region, x), header_handles)]
-    lobby.resource_handles.s2mv = [*map(lambda x: parse_resource_handle(region, x), visual_handles)]
-    lobby.resource_handles.s2ml = [*map(lambda x: parse_resource_handle(region, x), localization_handles)]
-    lobby.resource_handles.s2ma = [*map(lambda x: parse_resource_handle(region, x), archive_handles)]
+    # WoL replays have no replay.server.battlelobby at all. The scan works on the raw
+    # bytes, so it still lists handles when the structured decode failed.
+    raw_handles = dict.fromkeys(re.findall(rb'(?:s2mh|s2mv|s2ml|s2ma)\x00.{3}.{32}', content or b'', flags=re.DOTALL))
+    by_purpose = {'s2mh': [], 's2mv': [], 's2ml': [], 's2ma': []}
+    for raw in raw_handles:
+        try:
+            handle = CacheHandle.parse(raw)
+        except ValueError:
+            continue  # the pattern matched bytes that are not a handle
+        by_purpose[handle.purpose].append(depot_url(str(EGameRegion[region]), handle.hash, handle.purpose))
+
+    lobby.resource_handles = ReplayBattleHandles(**by_purpose)
 
     s2rep.lobby = lobby
 

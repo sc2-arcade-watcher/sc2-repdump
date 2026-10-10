@@ -2,9 +2,12 @@ import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 from functools import cached_property
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
 from more_itertools import peekable
 from s2repdump.utils import enum
+
+if TYPE_CHECKING:  # battlelobby imports this module
+    from s2repdump.battlelobby import BattleLobby
 
 
 @enum
@@ -139,6 +142,9 @@ class ReplayBattleHandles:
 class ReplayBattlePlayer:
     toon_name: Optional[str] = None
     battle_tag: Optional[str] = None
+    player_scope: Optional[int] = None
+    client_id: Optional[int] = None
+    toon_handle: Optional[str] = None  # 'region-S2-realm-id', as GameParticipant.handle
 
 
 @dataclass
@@ -342,6 +348,10 @@ class ReplayDump:
     def lobby(self) -> ReplayBattleLobby:
         return self._s2rep.lobby
 
+    @property
+    def battle_lobby(self) -> Optional['BattleLobby']:
+        return self._s2rep.battle_lobby
+
     @cached_property
     def players(self) -> List[GameParticipant]:
         return list(self._s2rep.participants) if self._s2rep.participants else []
@@ -385,6 +395,8 @@ class S2Replay:
 
     info: ReplayInfo = field(default_factory=ReplayInfo)
     lobby: ReplayBattleLobby = field(default_factory=ReplayBattleLobby)
+    battle_lobby: Optional['BattleLobby'] = None  # None when absent (WoL) or undecodable
+    battle_players: Optional[List[ReplayBattlePlayer]] = None
     participants: Optional[List[GameParticipant]] = None
     banks: Optional[List[GameBankMeta]] = None
 
