@@ -6,8 +6,9 @@ ClientInfo per client. Its schema comes from the game's own BSN protocol tables 
 is vendored as `battlelobby_types.py` (see the README, "Battle lobby").
 
 The schema differs between BSN builds and a replay does not say which one wrote it,
-so every distinct schema is tried and exactly one has to fit: decode without error,
-consume the member to its last byte, and leave only zero padding bits.
+so every distinct vendored schema is tried first. If none fits, inferred older
+layouts are tried as a fallback. A fit consumes the member to its last byte and
+leaves only zero padding bits.
 """
 
 import base64
@@ -17,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from s2protocol.decoders import BitPackedDecoder, CorruptedError, TruncatedError
 
+from s2repdump.battlelobby_fallback import PROFILES as FALLBACK_PROFILES, ROOT as FALLBACK_ROOT, profile_for_replay_build
 from s2repdump.battlelobby_types import PROTOCOL_ALIASES, PROTOCOL_ROOTS, PROTOCOL_TYPES, TYPE_NAMES
 from s2repdump.handles import CacheHandle, FourCC
 from s2repdump.types import ReplayBattlePlayer
@@ -26,6 +28,7 @@ from s2repdump.types import ReplayBattlePlayer
 TRACE_DEPTH = 2
 
 CACHE_HANDLE_TYPE = 'Battlenet::Cache::Handle'
+MAX_FALLBACK_ARRAY = 5000
 
 _DECODE_ERRORS = (CorruptedError, TruncatedError, IndexError, KeyError, TypeError, ValueError)
 
@@ -47,6 +50,7 @@ class BattleLobby:
     field_ranges: Dict[str, Tuple[int, int]]  # dotted path -> (offset_bits, length_bits)
     padding_bits: int
     raw: bytes
+    inferred: bool = False
 
     @property
     def start_game_request(self) -> dict:
@@ -60,15 +64,27 @@ class BattleLobby:
 class _Decoder(BitPackedDecoder):
     """s2protocol's bit-packed decoder with bytes-typed primitives and cache handles."""
 
-    def __init__(self, contents: bytes, typeinfos: list, cache_handle_ids: frozenset):
+    def __init__(self, contents: bytes, typeinfos: list, cache_handle_ids: frozenset,
+                 allow_zero_cache_handle: bool = False):
         super().__init__(contents, typeinfos)
         self._cache_handle_ids = cache_handle_ids
+        self._allow_zero_cache_handle = allow_zero_cache_handle
 
     def instance(self, typeid):
         value = super().instance(typeid)
         if typeid in self._cache_handle_ids:
+            if self._allow_zero_cache_handle and value == bytes(CacheHandle.SIZE):
+                return None
             return CacheHandle.parse(value)
         return value
+
+    def _array(self, bounds, typeid):
+        if not self._allow_zero_cache_handle:
+            return super()._array(bounds, typeid)
+        length = self._int(bounds)
+        if length > MAX_FALLBACK_ARRAY:
+            raise ValueError(f'implausible fallback array count {length}')
+        return [self.instance(typeid) for _ in range(length)]
 
     # BitPackedBuffer.read_unaligned_bytes returns a str of chr(byte) under Python 3
     # (s2protocol/decoders.py), which struct.unpack rejects and which mangles FourCCs.
@@ -93,6 +109,7 @@ def _table(definitions: dict) -> list:
 
 
 _TABLES = {build: _table(definitions) for build, definitions in PROTOCOL_TYPES.items()}
+_FALLBACK_TABLES = {profile: _table(definitions) for profile, definitions in FALLBACK_PROFILES.items()}
 _CACHE_HANDLE_IDS = {
     build: frozenset(tid for tid, name in TYPE_NAMES[build].items() if name == CACHE_HANDLE_TYPE)
     for build in PROTOCOL_TYPES
@@ -124,25 +141,51 @@ def _decode_traced(decoder, types, type_id, path, depth, ranges, build):
         ) from error
 
 
-def _decode_with(content: bytes, build: int) -> BattleLobby:
-    decoder = _Decoder(content, _TABLES[build], _CACHE_HANDLE_IDS[build])
+def _decode_with(content: bytes, build: int, *, inferred: bool = False) -> BattleLobby:
+    types = FALLBACK_PROFILES[build] if inferred else PROTOCOL_TYPES[build]
+    table = _FALLBACK_TABLES[build] if inferred else _TABLES[build]
+    root = FALLBACK_ROOT if inferred else PROTOCOL_ROOTS[build]
+    cache_ids = _CACHE_HANDLE_IDS[94137] if inferred else _CACHE_HANDLE_IDS[build]
+    decoder = _Decoder(content, table, cache_ids, allow_zero_cache_handle=inferred)
     ranges: Dict[str, Tuple[int, int]] = {}
-    value = _decode_traced(decoder, PROTOCOL_TYPES[build], PROTOCOL_ROOTS[build], '', 0, ranges, build)
+    value = _decode_traced(decoder, types, root, '', 0, ranges, build)
     padding = len(content) * 8 - decoder.used_bits()
     if not 0 <= padding < 8:
         raise BattleLobbyDecodeError(f'schema {build}: {padding // 8} bytes left after the root')
     # Bits are consumed from each byte's low end, so the padding is the last byte's top bits.
     if padding and content[-1] >> (8 - padding):
         raise BattleLobbyDecodeError(f'schema {build}: the {padding} padding bits are not zero')
-    return BattleLobby(schema=build, value=value, field_ranges=ranges, padding_bits=padding, raw=bytes(content))
+    lobby = BattleLobby(schema=build, value=value, field_ranges=ranges,
+                        padding_bits=padding, raw=bytes(content), inferred=inferred)
+    if inferred:
+        _validate_fallback(lobby)
+    return lobby
 
 
-def decode_battle_lobby(content: bytes, protocol_build: Optional[int] = None) -> BattleLobby:
+def _validate_fallback(lobby: BattleLobby) -> None:
+    """Reject a full-length but nonsensical reading of an inferred layout."""
+    try:
+        maps = lobby.start_game_request['m_mapInfoList']
+        clients = lobby.clients
+        licenses = lobby.value['m_clientLicensesList']
+        if not maps or maps[-1]['m_handle']['m_id'] <= 0:
+            raise ValueError('no final map ID')
+        if not clients or len(clients) != len(licenses):
+            raise ValueError('client and license list lengths differ')
+        client_identities(lobby)
+    except (KeyError, TypeError, ValueError) as error:
+        raise BattleLobbyDecodeError(f'fallback profile {lobby.schema}: invalid structure: {error}') from error
+
+
+def decode_battle_lobby(content: bytes, protocol_build: Optional[int] = None,
+                        *, replay_build: Optional[int] = None) -> BattleLobby:
     """Decode the member, selecting the schema that fits.
 
-    `protocol_build` (a BSN build, alias or not) skips the search. Without it every
-    distinct schema is tried; one fitting is required, more than one is an error,
-    since nothing would say which reading is right.
+    `protocol_build` (a vendored BSN build, alias or not) skips the search.
+    Otherwise vendored schemas are tried first, then inferred older profiles.
+    `replay_build` chooses the first fallback profile for an observed build; a
+    failed hint still searches all fallback profiles. An unhinted search requires
+    exactly one fallback fit.
     """
     if protocol_build is not None:
         build = PROTOCOL_ALIASES.get(protocol_build, protocol_build)
@@ -161,6 +204,25 @@ def decode_battle_lobby(content: bytes, protocol_build: Optional[int] = None) ->
         return decoded[0]
     if decoded:
         raise BattleLobbyDecodeError(f'Ambiguous: schemas {[d.schema for d in decoded]} all fit')
+
+    preferred = profile_for_replay_build(replay_build) if replay_build is not None else None
+    if preferred is not None:
+        try:
+            return _decode_with(content, preferred, inferred=True)
+        except BattleLobbyDecodeError as error:
+            failures.append(str(error))
+    fallback = []
+    for profile in FALLBACK_PROFILES:
+        if profile == preferred:
+            continue
+        try:
+            fallback.append(_decode_with(content, profile, inferred=True))
+        except BattleLobbyDecodeError as error:
+            failures.append(str(error))
+    if len(fallback) == 1:
+        return fallback[0]
+    if fallback:
+        raise BattleLobbyDecodeError(f'Ambiguous: fallback profiles {[d.schema for d in fallback]} all fit')
     raise BattleLobbyDecodeError('No schema fits: ' + '; '.join(failures))
 
 
@@ -226,6 +288,7 @@ def to_json(lobby: Optional[BattleLobby], *, metadata: bool = False) -> Optional
         'data': data,
         'metadata': {
             'schema': lobby.schema,
+            'schema_source': 'inferred fallback' if lobby.inferred else 'vendored BSN',
             'length_bytes': len(lobby.raw),
             'field_ranges': {
                 path: {'offset_bits': offset, 'length_bits': length}

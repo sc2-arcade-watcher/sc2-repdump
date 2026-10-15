@@ -302,7 +302,8 @@ def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes], strict: bool =
 
     if content:
         try:
-            s2rep.battle_lobby = decode_battle_lobby(content)
+            replay_build = (s2rep.header or {}).get('m_version', {}).get('m_baseBuild')
+            s2rep.battle_lobby = decode_battle_lobby(content, replay_build=replay_build)
             s2rep.battle_players = client_identities(s2rep.battle_lobby)
         except BattleLobbyDecodeError as error:
             # Lenient: keep the byte-pattern BattleTag scan and the handle scan below.

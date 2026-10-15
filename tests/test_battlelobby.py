@@ -11,7 +11,11 @@ from mpyq import MPQArchive
 from s2protocol import versions
 
 from s2repdump import battlelobby_types
-from s2repdump.battlelobby import BattleLobbyDecodeError, decode_battle_lobby, json_value, supported_builds
+from s2repdump.battlelobby import (
+    BattleLobbyDecodeError, _CACHE_HANDLE_IDS, _Decoder, _FALLBACK_TABLES, _TABLES,
+    decode_battle_lobby, json_value, supported_builds,
+)
+from s2repdump.battlelobby_fallback import PROFILES, profile_for_replay_build
 from s2repdump.bin.dump import dump
 from s2repdump.handles import CacheHandle, FourCC, convert_fourcc
 from s2repdump.reader import setup_battle_lobby
@@ -53,11 +57,41 @@ def test_vendored_schema_is_consistent():
     assert supported_builds() == [94137, 96883, 96921]
 
 
+def test_inferred_profiles_leave_vendored_table_unchanged():
+    assert tuple(PROFILES) == (47185, 54518, 64469, 70154, 75689, 77379, 81009)
+    original = battlelobby_types.PROTOCOL_TYPES[94137]
+    assert any(field[0] == 'm_teamNames' for field in original[8085][1][0])
+    assert all(not any(field[0] == 'm_teamNames' for field in profile[8085][1][0])
+               for profile_id, profile in PROFILES.items() if profile_id != 81009)
+    assert [profile[4569][1][0][1] for profile in PROFILES.values()] == [9, 9, 9, 13, 13, 16, 16]
+    assert profile_for_replay_build(78285) == 77379
+    assert profile_for_replay_build(81009) == 81009
+    assert profile_for_replay_build(80000) is None
+
+
+def test_zero_cache_handle_is_only_a_fallback_sentinel():
+    type_id = next(iter(_CACHE_HANDLE_IDS[94137]))
+    raw = bytes(CacheHandle.SIZE)
+    strict = _Decoder(raw, _TABLES[94137], _CACHE_HANDLE_IDS[94137])
+    with pytest.raises(ValueError, match='Cache handle prefix'):
+        strict.instance(type_id)
+    fallback = _Decoder(raw, _FALLBACK_TABLES[81009], _CACHE_HANDLE_IDS[94137],
+                        allow_zero_cache_handle=True)
+    assert fallback.instance(type_id) is None
+    malformed = bytearray(raw)
+    malformed[-1] = 1
+    fallback = _Decoder(bytes(malformed), _FALLBACK_TABLES[81009], _CACHE_HANDLE_IDS[94137],
+                        allow_zero_cache_handle=True)
+    with pytest.raises(ValueError, match='Cache handle prefix'):
+        fallback.instance(type_id)
+
+
 def test_invariants(replay_file):
     content = lobby_bytes(replay_file)
     lobby = decode_battle_lobby(content)
 
     assert lobby.schema == SCHEMA_BY_REPLAY_BUILD[replay_build(replay_file)]
+    assert not lobby.inferred
     assert lobby.raw == content
     assert 0 <= lobby.padding_bits < 8
     if lobby.schema == 96883:
@@ -169,6 +203,7 @@ def test_cli(fixture, capsys):
     assert meta['raw_hex'] == content.hex()
     assert meta['length_bytes'] == len(content)
     assert meta['schema'] == decode_battle_lobby(content).schema
+    assert meta['schema_source'] == 'vendored BSN'
     start = meta['field_ranges']['StartGameRequest.StartRequest']
     assert start['offset_bits'] == 0 and start['length_bits'] > 0
     assert meta['padding_bits'] < 8
