@@ -1,7 +1,7 @@
 import hashlib
 from typing import Dict, List, Optional
 from s2repdump.proc import log
-from s2repdump.reader import load_replay, find_player_by_uid, find_player_by_pid
+from s2repdump.reader import load_replay, find_player_by_pid
 from s2repdump.types import S2Replay, ChatMessage, SC2BankResult, ReplayAttributes, ReplayFingerprint, EMessageRecipient, ReplayDump
 from s2repdump.bank import GameBankStorage
 from s2repdump.sbr import extract_match_data
@@ -16,9 +16,13 @@ def extract_chat(s2rep: S2Replay) -> List[ChatMessage]:
             continue
 
         if '_userid' in ev:
-            participant = find_player_by_uid(s2rep.participants, ev['_userid']['m_userId'])
+            # Observers have user IDs and chat events, but are absent from
+            # replay.details and therefore from s2rep.participants. Keep the
+            # ID supplied by the event; ChatMessage does not need an author object.
+            uid = ev['_userid']['m_userId']
         elif '_playerid' in ev:
-            participant = find_player_by_pid(s2rep.participants, ev['_playerid']['m_playerId'])
+            # Older protocols identify the author by player ID instead.
+            uid = find_player_by_pid(s2rep.participants, ev['_playerid']['m_playerId']).uid
         else:
             raise Exception('couldn\'t determine user')
 
@@ -28,7 +32,7 @@ def extract_chat(s2rep: S2Replay) -> List[ChatMessage]:
         results.append(ChatMessage(
             gameloop=ev['_gameloop'],
             time='%d:%02d:%02d' % (secs / 3600, secs % 3600 / 60, secs % 60),
-            uid=participant.uid,
+            uid=uid,
             recipient=EMessageRecipient[ev['m_recipient']].lower(),
             message=msg,
         ))
