@@ -1,14 +1,7 @@
 import pytest
 from s2repdump.parser import parse_replay
 from s2repdump.types import EGameResult
-from tests.conftest import REPLAYS_DIR
-
-
-def replay_path(subdir, name):
-    path = REPLAYS_DIR / subdir / name
-    if not path.exists():
-        pytest.skip(f"Replay not available: {name}")
-    return str(path)
+from tests.conftest import replay_path
 
 
 class TestEGameResultEnum:
@@ -36,7 +29,7 @@ class TestIncompleteGameResult:
     @pytest.fixture(autouse=True)
     def setup(self):
         self.result = parse_replay(
-            replay_path("sbr-test-2026", "Star Battle Reloaded - [Test] - left.SC2Replay")
+            str(replay_path("sbr-test-2026", "Star Battle Reloaded - [Test] - left.SC2Replay"))
         )
 
     def test_all_players_undecided(self):

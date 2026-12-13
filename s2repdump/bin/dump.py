@@ -32,7 +32,6 @@ class EDataSection(str, Enum):
     BANKS = 'banks'
     SC2BANKS = 'sc2banks'
     ATTRIBUTES = 'attributes'
-    MATCH = 'match'
     FINGERPRINT = 'fingerprint'
 
 
@@ -56,7 +55,6 @@ STRUCTURED_SECTIONS = frozenset({
     EDataSection.BANKS,
     EDataSection.SC2BANKS,
     EDataSection.ATTRIBUTES,
-    EDataSection.MATCH,
     EDataSection.FINGERPRINT,
 })
 
@@ -135,9 +133,6 @@ def dump(args):
     if EDataSection.ATTRIBUTES in args.decode:
         sections['attributes'] = result.attributes
 
-    if EDataSection.MATCH in args.decode:
-        sections['match_data'] = result.match_data
-
     if EDataSection.FINGERPRINT in args.decode:
         sections['fingerprint'] = result.fingerprint
 
@@ -188,7 +183,7 @@ def main():
     comg.add_argument('-J', '--json-compact', help='output data as compact JSON', action='store_true')
     comg.add_argument('--metadata', help='include available decode diagnostics in output', action='store_true')
     # comg.add_argument('-f', '--force', action='store_true', help='force certain operations that otherwise would\'ve been aborted - such overwriting existing files')
-    comg.add_argument('--strict', help='do not try to decode replays if there\'s not matching protocol', action='store_true')
+    comg.add_argument('--strict', help='fail instead of falling back: on a replay build with no protocol module, and on a battle lobby record that does not decode', action='store_true')
 
     comg = parser.add_argument_group('actions')
     comg.add_argument('-d', '--decode', type=str, action='extend', default=[], help='decode and output specified data section', choices=data_sections, nargs='+')

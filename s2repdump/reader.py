@@ -246,19 +246,17 @@ def setup_battle_players(s2rep: S2Replay, content: Optional[bytes]):
         if len(matches) == 0:
             log.debug('No matches found')
             continue
-        if len(matches) > 3:
-            matches = matches[:3]
-        if len(matches) < 3:
-            log.warn('setup_battle_players: expected 3 name matches, got %d — skipping entry' % len(matches))
-            continue
-        if matches[0]['name'] != matches[1]['name']:
-            log.warn('setup_battle_players: name mismatch — skipping entry')
+        # Expected layout: toon name twice, then the BattleTag. Anything else is
+        # not a client record this scan understands, so leave it out.
+        names = [m['name'] for m in matches[:3]]
+        if len(names) != 3 or names[0] != names[1]:
+            log.warn('setup_battle_players: unrecognised name layout near a profile address; entry ignored')
             continue
 
         p = ReplayBattlePlayer()
         battle_players.append(p)
-        p.toon_name = matches[1]['name'].decode('utf-8')
-        p.battle_tag = matches[2]['name'].decode('utf-8')
+        p.toon_name = names[1].decode('utf-8')
+        p.battle_tag = names[2].decode('utf-8')
 
     return battle_players
 
@@ -289,11 +287,11 @@ def match_battle_tags(s2rep: S2Replay, battle_lobby_data: Optional[bytes]):
                 continue
         if not (bp.toon_name and bp.battle_tag):
             continue
-        if p.name != bp.toon_name.split('#')[0]:
-            log.warn('match_battle_tags: name mismatch for %s — skipping battle tag' % (p.handle or 'uid %s' % p.uid))
-            continue
-        p.battle_tag = bp.battle_tag
-        p.toon_name = bp.toon_name
+        if p.name == bp.toon_name.split('#')[0]:
+            p.battle_tag = bp.battle_tag
+            p.toon_name = bp.toon_name
+        else:
+            log.warn('match_battle_tags: participant uid %s does not match the lobby client; BattleTag not set' % p.uid)
 
 
 def setup_battle_lobby(s2rep: S2Replay, content: Optional[bytes], strict: bool = False):
@@ -456,15 +454,11 @@ def setup_participants(s2rep: S2Replay) -> List[GameParticipant]:
                 # WoL game events carry a 1-based player id, in lobby slot order
                 pinfo.pid = pinfo.working_slot + 1
 
-        if control == EPlayerControl.COMPUTER:
-            if pinfo.working_slot is None:
-                log.warn('setup_players: COMPUTER player has no working_slot, skipping')
-                continue
-
-        if control == EPlayerControl.HUMAN:
-            if pinfo.uid is None:
-                log.warn('setup_players: HUMAN player has no uid, skipping')
-                continue
+        # Incomplete slot data is reported, not fatal.
+        if control == EPlayerControl.COMPUTER and pinfo.working_slot is None:
+            log.warn('setup_participants: computer player has no working slot')
+        elif control == EPlayerControl.HUMAN and pinfo.uid is None:
+            log.warn('setup_participants: human player has no uid')
 
     if s2rep.features.tracker_player_pid:
         trackerevents = s2rep.decode_tracker_events()

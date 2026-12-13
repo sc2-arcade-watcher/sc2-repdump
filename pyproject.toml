@@ -1,20 +1,26 @@
 [project]
 name = "s2repdump"
-version = "2.0.1"
+version = "2.1.0"
+description = "StarCraft II replay parser: players, battle lobby record, chat and banks as JSON"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "s2repdump/protocols/LICENSE"]
 authors = [{name = "Talv"}]
 requires-python = ">=3.14"
 dependencies = [
-    # Do not tighten this pin. `~=5.0.14` admits 5.0.16, which is what parses
-    # current SBR replays — a newer s2protocol is what adds newer SC2 builds.
+    # Do not tighten this pin: a newer s2protocol release is what adds newer SC2
+    # builds, and `~=5.0.14` admits them.
     "s2protocol ~= 5.0.14",
     # reader.py imports mpyq directly. Upstream never declared it and relied on
     # it arriving transitively via s2protocol; declared here so it cannot break.
     "mpyq >= 0.2.5",
-    "tabulate >= 0.8",
-    "colorlog >= 6.6",
     "more-itertools >= 10.2",
     "structlog >= 25.2.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/sc2-arcade-watcher/sc2-repdump"
+Issues = "https://github.com/sc2-arcade-watcher/sc2-repdump/issues"
 
 [project.scripts]
 s2repdump = "s2repdump.bin.dump:main"
@@ -26,8 +32,8 @@ tests = ["pytest>=7.0"]
 requires = ["hatchling >= 1.26"]
 build-backend = "hatchling.build"
 
-# Explicit, as in packages/sbr-tools: tests/ sits beside the package, so leave
-# nothing for auto-discovery to guess at.
+# Explicit: tests/ sits beside the package, so leave nothing for auto-discovery
+# to guess at.
 [tool.hatch.build.targets.wheel]
 packages = ["s2repdump"]
 

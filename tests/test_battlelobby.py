@@ -1,6 +1,7 @@
 """Battle lobby decoding: invariants over every fixture, failure modes, CLI output.
 
-Concrete per-replay values live in test_battlelobby_values.py.
+Replay-based tests read S2REPDUMP_REPLAYS (see tests/conftest.py). Named replays
+are the maintainers' local fixtures; with other replays those tests skip.
 """
 
 import json
@@ -20,7 +21,7 @@ from s2repdump.bin.dump import dump
 from s2repdump.handles import CacheHandle, FourCC, convert_fourcc
 from s2repdump.reader import setup_battle_lobby
 from s2repdump.types import S2Replay
-from tests.conftest import ALL_REPLAYS, REPLAYS_DIR
+from tests.conftest import any_replay, replay_path
 
 # SC2 base build -> the BSN schema its lobby decodes with. 95841 is the first
 # fixture build written by a 96883-schema server.
@@ -87,10 +88,13 @@ def test_zero_cache_handle_is_only_a_fallback_sentinel():
 
 
 def test_invariants(replay_file):
+    build = replay_build(replay_file)
+    if build not in SCHEMA_BY_REPLAY_BUILD:
+        pytest.skip(f'no expected schema recorded for base build {build}')
     content = lobby_bytes(replay_file)
     lobby = decode_battle_lobby(content)
 
-    assert lobby.schema == SCHEMA_BY_REPLAY_BUILD[replay_build(replay_file)]
+    assert lobby.schema == SCHEMA_BY_REPLAY_BUILD[build]
     assert not lobby.inferred
     assert lobby.raw == content
     assert 0 <= lobby.padding_bits < 8
@@ -124,7 +128,7 @@ def test_invariants(replay_file):
 
 
 def test_explicit_build_selection():
-    content = lobby_bytes(REPLAYS_DIR / 'sbpro' / '51710.SC2Replay')
+    content = lobby_bytes(replay_path('sbpro', '51710.SC2Replay'))
     assert decode_battle_lobby(content, protocol_build=96883).schema == 96883
     assert decode_battle_lobby(content, protocol_build=96921).schema == 96883
     with pytest.raises(BattleLobbyDecodeError, match='StartGameRequest'):
@@ -140,13 +144,13 @@ def test_explicit_build_selection():
     (lambda c: b'', 'does not decode'),
 ])
 def test_rejects_malformed(mangle, message):
-    content = lobby_bytes(REPLAYS_DIR / 'sbpro' / '51710.SC2Replay')  # 6 padding bits
+    content = lobby_bytes(replay_path('sbpro', '51710.SC2Replay'))  # 6 padding bits
     with pytest.raises(BattleLobbyDecodeError, match=message):
         decode_battle_lobby(mangle(content))
 
 
 def test_lenient_fallback_keeps_handles():
-    content = lobby_bytes(ALL_REPLAYS[0])
+    content = lobby_bytes(any_replay())
     truncated = content[:2000]
     replay = S2Replay()
     replay.init_data = {'m_syncLobbyState': {'m_gameDescription': {'m_mapAuthorName': b'2'}}}
@@ -182,7 +186,7 @@ def run_cli(path, capsys, sections, metadata=False):
 
 @pytest.mark.parametrize('fixture', ['sbpro/6182', 'sbpro/51710'])
 def test_cli(fixture, capsys):
-    path = REPLAYS_DIR / f'{fixture}.SC2Replay'
+    path = replay_path(f'{fixture}.SC2Replay')
     plain = run_cli(path, capsys, ['lobby', 'battlelobby'])
     assert set(plain['lobby']) == {'players', 'resource_handles'}
     assert set(plain['lobby']['resource_handles']) == {'s2mh', 's2mv', 's2ml', 's2ma'}
