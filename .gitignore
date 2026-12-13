@@ -7,3 +7,15 @@ dist/
 .pytest_cache/
 # Replays carry player data; never commit them.
 *.SC2Replay
+# Local working files
+scratchpad/
+tmp/
+# Machine-specific agent notes and settings
+CLAUDE.local.md
+.claude/settings.local.json
+# Local test data: replays and anything derived from them carry player data
+tests/fixtures/
+replays/
+*.SC2Bank
+.env
+.envrc
