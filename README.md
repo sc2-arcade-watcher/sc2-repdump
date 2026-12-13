@@ -61,7 +61,7 @@ rep.info, rep.players, rep.chat, rep.battle_lobby
 | `fingerprint` | Deterministic hash for deduplicating re-uploads. |
 
 Raw protocol sections, undecorated: `r_header`, `r_details`, `r_initdata`, `r_attributes`,
-`r_tracker`, `r_game`, `r_message`.
+`r_tracker`, `r_game`, `r_message`. `all` selects every section, raw ones included.
 
 Structured sections print as one JSON object keyed by section name. Raw sections follow as
 separate JSON documents, and event streams print one document per event (one per line with

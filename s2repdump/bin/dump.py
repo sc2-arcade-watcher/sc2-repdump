@@ -60,6 +60,9 @@ STRUCTURED_SECTIONS = frozenset({
 
 ALL_SECTIONS = RAW_SECTIONS | STRUCTURED_SECTIONS
 
+# `-d all`: every section. Not an EDataSection member, so it never reaches dump().
+ALL = 'all'
+
 
 def append_prop(data: List, val, key_path: str = ''):
     if dataclasses.is_dataclass(val) and not isinstance(val, type):
@@ -167,9 +170,9 @@ def dump(args):
             print(jdump(x))
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     prog_version = ('%s (s2protocol %s)' % (s2repdump_version(), s2protocol_version()))
-    data_sections = [s.value for s in EDataSection]
+    data_sections = [s.value for s in EDataSection] + [ALL]
     parser = argparse.ArgumentParser(
         prog='s2repdump',
         formatter_class=argparse.RawTextHelpFormatter,
@@ -182,18 +185,26 @@ def main():
     comg.add_argument('-V', '--version', action='version', version='%(prog)s ' + prog_version)
     comg.add_argument('-J', '--json-compact', help='output data as compact JSON', action='store_true')
     comg.add_argument('--metadata', help='include available decode diagnostics in output', action='store_true')
-    # comg.add_argument('-f', '--force', action='store_true', help='force certain operations that otherwise would\'ve been aborted - such overwriting existing files')
     comg.add_argument('--strict', help='fail instead of falling back: on a replay build with no protocol module, and on a battle lobby record that does not decode', action='store_true')
 
     comg = parser.add_argument_group('actions')
-    comg.add_argument('-d', '--decode', type=str, action='extend', default=[], help='decode and output specified data section', choices=data_sections, nargs='+')
+    comg.add_argument('-d', '--decode', type=str, action='extend', default=[], help=f'decode and output specified data section; "{ALL}" selects every section', choices=data_sections, nargs='+')
     comg.add_argument('--sc2bank-compact', help='output sc2bank as compact XML', action='store_true')
+    return parser
 
-    args = parser.parse_args()
-    if len(args.decode) == 0:
-        args.decode = [EDataSection.INFO]
-    if 'all' in args.decode:
-        args.decode = ALL_SECTIONS
+
+def resolve_sections(decode: List[str]) -> List[EDataSection]:
+    """Map `-d` values to sections: none means info, and `all` means every section."""
+    if not decode:
+        return [EDataSection.INFO]
+    if ALL in decode:
+        return sorted(ALL_SECTIONS)
+    return [EDataSection(x) for x in decode]
+
+
+def main():
+    args = build_parser().parse_args()
+    args.decode = resolve_sections(args.decode)
     args.verbose = min(args.verbose, 2)
 
     setup_logger(args.verbose, args.quiet)
