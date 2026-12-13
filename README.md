@@ -4,6 +4,9 @@ StarCraft II replay parser built on Blizzard's [s2protocol](https://github.com/B
 It reads a `.SC2Replay` (an MPQ archive of bit-packed sections) and prints structured JSON:
 players, lobby, chat, banks, and the server's battle lobby record. It does not launch the game.
 
+⚠️ **Intended as a reference implementation and for prototyping. It is slow, so it is not
+recommended for production use on large replay sets.**
+
 The 1.x line is in this repository's history; 2.x changes the command-line interface and
 outputs JSON only.
 
